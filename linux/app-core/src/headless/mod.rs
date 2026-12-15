@@ -7,6 +7,7 @@ mod args;
 mod change;
 mod copies;
 mod disks;
+mod events;
 mod idle;
 mod make;
 mod mcp_forwarded;
@@ -18,6 +19,7 @@ mod mcp_screen;
 mod open;
 mod pick;
 mod plain;
+mod plugins;
 mod programs;
 mod recipes;
 mod setup;
@@ -27,6 +29,7 @@ mod standalone;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod usb;
 mod windows;
 
 use crate::context::Context;
@@ -38,6 +41,7 @@ use crate::network_settings::network_in_use;
 use crate::setup::checks::machine_gpu_warning;
 use crate::slots;
 use crate::tasks::{State, Status, launch, status, still_working};
+use crate::vcpu_move::{Target, move_vcpus};
 use args::{Command, parse};
 use pick::find;
 use std::fmt;
@@ -57,7 +61,10 @@ const LOG_LINES: usize = 40;
 pub const USAGE: &str = "usage: guesthouse-vm COMMAND [MACHINE]
 
   list [--json]              each machine and what it is doing
-  status MACHINE             one machine in full
+  status MACHINE [--json]    one machine in full
+  events [MACHINE] [--json]  what the machine, or every machine, does from now on, a line each
+                             time it starts, comes up, restarts, stops or takes a step. It changes
+                             nothing, and runs until it is ended
   start MACHINE [--no-wait]  start it, saying each step until it is ready
   stop MACHINE               ask the guest to shut down, and wait for it
   off MACHINE                cut the power, as Force Off does
@@ -72,6 +79,33 @@ pub const USAGE: &str = "usage: guesthouse-vm COMMAND [MACHINE]
                              delete a snapshot, by its name or its tag
   idle MACHINE [--minutes N] read how busy a running machine is, and say if it would count as
                              idle. It changes nothing
+  usb MACHINE list [--json]  the USB devices plugged into this PC, by id, and which ones the
+                             machine has while it runs
+  usb MACHINE attach DEVICE [--yes]
+                             give a running machine a USB device, by its id or VENDOR:PRODUCT. One
+                             this PC is using goes only with --yes
+  usb MACHINE detach DEVICE  give it back to this PC
+  plugins list [MACHINE] [--json]
+                             the plugins on this PC, and with a machine, whether each is on for it
+                             and how it runs
+  plugins install FOLDER     add the plugin in a folder to your plugins, in place of an earlier copy
+  plugins enable MACHINE PLUGIN [--yes --sha256 HASH]
+                             turn a plugin on for a machine. It says what the plugin asks for and
+                             the SHA-256 of its folder, and goes ahead only with --yes and that
+                             SHA-256. A running machine starts it at once
+  plugins disable MACHINE PLUGIN
+                             turn it off for the machine, which ends it if the machine runs
+  plugins set MACHINE PLUGIN KEY VALUE
+                             set one of a plugin's settings, for the machine or for every machine
+                             as the setting says. A running machine's plugin is told at once
+  plugins remove PLUGIN [--yes]
+                             take one of your plugins off every machine and delete it
+  plugins logs MACHINE PLUGIN
+                             where the plugin's program writes on a machine, and the end of it
+  pin MACHINE vcache|other|all|CPUS
+                             move the vCPUs of a running machine, a CPU each where they fit: onto
+                             the V-Cache cores, the other cores, or CPUs such as 0-7,16-23. all puts
+                             them back where its start puts them. Its settings don't change
   windows MACHINE [--json]   the app windows of a running Windows guest that has app-windows on, a
                              line each, or with --json the helper's own layout. If the helper in the
                              guest is not running, it is started for the look and ended after
@@ -127,11 +161,11 @@ pub const USAGE: &str = "usage: guesthouse-vm COMMAND [MACHINE]
   scan-all MACHINE [--no-wait]
                              have Defender scan the folders it was told to leave out again
 
-  show MACHINE               its settings
+  show MACHINE [--json]      its settings
   set MACHINE SETTING VALUE  cores, ram, vram, screen, refresh, network, passt, bridge, only-through,
                              dns, sound, share, window-speed, dlss, start-unjailed, remote-desktop, ssh,
                              app-windows, remote-view, auto-snapshot, share-read-only, iso,
-                             throwaway, vendor-id, system-drive, allow-mcp, virtio-net
+                             throwaway, vendor-id, system-drive, allow-mcp, allow-mirror, virtio-net
                              only-through is an interface's name, such as wg0, or off. dns is an
                              IPv4 address, or auto. iso is an ISO path, or none. vendor-id takes
                              retry: a Windows machine kept on Microsoft's vendor ID has its card
@@ -186,8 +220,12 @@ pub fn run(context: &Context, arguments: &[String], out: &mut dyn Write) -> std:
         Command::Share => share::run(context, out)?,
         Command::McpScreen(name) => mcp_screen::run(context, &find(context, name)?)?,
         Command::McpPair { machine, seconds } => mcp_pair::run(context, &find(context, machine)?, seconds)?,
-        Command::Status(name) => show_status(context, &find(context, name)?, out)?,
-        Command::Show(name) => change::show(context, &find(context, name)?, out)?,
+        Command::Status { name, json } => show_status(context, &find(context, name)?, json, out)?,
+        Command::Show { name, json } => change::show(context, &find(context, name)?, json, out)?,
+        Command::Events { name, json } => {
+            let only = name.map(|name| find(context, name)).transpose()?;
+            events::run(context, only.as_ref(), json, out)?
+        }
         Command::Start { name, wait } => start(context, &find(context, name)?, wait, out)?,
         Command::Install { name, wait } => make::install(context, &find(context, name)?, wait, out)?,
         Command::Recipes => recipes::show_all(context, out)?,
@@ -199,6 +237,7 @@ pub fn run(context: &Context, arguments: &[String], out: &mut dyn Write) -> std:
         Command::Off(name) => stop(context, &find(context, name)?, "force", out)?,
         Command::Log(name) => show_log(context, &find(context, name)?, out)?,
         Command::Idle { name, minutes } => idle::run(context, &find(context, name)?, minutes, out)?,
+        Command::Pin { name, target } => pin(context, &find(context, name)?, &target, out)?,
         Command::Windows { name, json } => windows::run(context, &find(context, name)?, json, out)?,
         Command::App { name, program, start_menu } => {
             app::run(context, &find(context, name)?, program, start_menu, out)?
@@ -212,6 +251,8 @@ pub fn run(context: &Context, arguments: &[String], out: &mut dyn Write) -> std:
         Command::Set { name, key, value } => change::set(context, find(context, name)?, key, value, out)?,
         Command::Forward { name, change } => change::forward(context, find(context, name)?, &change, out)?,
         Command::Disk { name, change } => disks::run(context, find(context, name)?, &change, out)?,
+        Command::Usb { name, change } => usb::run(context, &find(context, name)?, &change, out)?,
+        Command::Plugins(change) => plugins::run(context, &change, out)?,
         Command::Setup { driver, card } => setup::setup(context, driver, card, out)?,
         Command::Remove { name, yes } => make::remove(context, &find(context, name)?, yes, out)?,
         Command::Snapshots(name) => snapshots::list(context, &find(context, name)?, out)?,
@@ -314,8 +355,31 @@ fn list(context: &Context, json: bool, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn show_status(context: &Context, machine: &Machine, out: &mut dyn Write) -> Result<()> {
+fn show_status(context: &Context, machine: &Machine, json: bool, out: &mut dyn Write) -> Result<()> {
     let found = status(context, machine);
+    let mut notes: Vec<String> = [
+        &found.error,
+        &found.display_problem,
+        &found.identity_note,
+        &found.jail_note,
+        &found.card_note,
+        &found.guest_gpu,
+    ]
+    .into_iter()
+    .filter(|note| !note.is_empty())
+    .cloned()
+    .collect();
+    if let Some(point) = &found.restore_point {
+        notes.push(snapshots::offer(&machine.id, point));
+    }
+    // A machine held to one interface that has gone still runs, with no network.
+    let in_use = found.slot.and_then(|_| network_in_use(context, machine));
+    if in_use == Some(InUse::Cut) {
+        notes.push(network::in_use_text(in_use));
+    }
+    if json {
+        return events::write_status(&events::Facts::of(context, machine, &found), &notes, out);
+    }
     writeln!(out, "Name:  {}", machine.name)?;
     writeln!(out, "Id:    {}", machine.id)?;
     writeln!(out, "Kind:  {}", kind_word(machine.kind))?;
@@ -323,24 +387,8 @@ fn show_status(context: &Context, machine: &Machine, out: &mut dyn Write) -> Res
     if let Some(slot) = found.slot {
         writeln!(out, "Slot:  {slot}")?;
     }
-    let notes = [
-        &found.error,
-        &found.display_problem,
-        &found.identity_note,
-        &found.jail_note,
-        &found.card_note,
-        &found.guest_gpu,
-    ];
-    for note in notes.into_iter().filter(|note| !note.is_empty()) {
+    for note in notes {
         writeln!(out, "{note}")?;
-    }
-    if let Some(point) = &found.restore_point {
-        writeln!(out, "{}", snapshots::offer(&machine.id, point))?;
-    }
-    // A machine held to one interface that has gone still runs, with no network.
-    let in_use = found.slot.and_then(|_| network_in_use(context, machine));
-    if in_use == Some(InUse::Cut) {
-        writeln!(out, "{}", network::in_use_text(in_use))?;
     }
     Ok(())
 }
@@ -457,6 +505,14 @@ fn stop(context: &Context, machine: &Machine, action: &str, out: &mut dyn Write)
         writeln!(out, "Note: {}", found.error)?;
     }
     Ok(writeln!(out, "{name} is off.")?)
+}
+
+/// Moves a running machine's vCPUs, and says where they went.
+fn pin(context: &Context, machine: &Machine, target: &Target, out: &mut dyn Write) -> Result<()> {
+    let said = move_vcpus(context, machine, target)?;
+    let mut letters = said.chars();
+    let first = letters.next().map(|letter| letter.to_uppercase().collect::<String>()).unwrap_or_default();
+    Ok(writeln!(out, "{first}{}.", letters.as_str())?)
 }
 
 fn show_log(context: &Context, machine: &Machine, out: &mut dyn Write) -> Result<()> {

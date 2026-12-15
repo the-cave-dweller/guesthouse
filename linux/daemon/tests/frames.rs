@@ -17,7 +17,7 @@ use guesthouse_core::{Config, CopyOrder, MemoryLimits, Session};
 use guesthouse_daemon::router::{Channel, Router};
 use guesthouse_daemon::server::Server;
 use guesthouse_frame_socket::{
-    Colour, Format, Frame, FrameSocket, Hello, Light, Message, Packet, Release, Ring, SOCKET_NAME,
+    Colour, Format, Frame, FrameSocket, Hello, Light, Message, Packet, Release, Ring, SOCKET_NAME, Timing,
 };
 use guesthouse_messages::{Command, HEADER_SIZE, Status};
 use guesthouse_transport::{FrameFlags, FrameHeader, FrameKind, HEADER_SIZE as FRAME_HEADER_SIZE};
@@ -738,6 +738,38 @@ mod display_driver {
         assert_eq!((light.generation, light.slot), (frame.generation, frame.slot));
         assert_eq!(light.sdr_white_nits, 203);
         assert_eq!(light.mastering.unwrap().max_content_nits, 900);
+    }
+
+    #[test]
+    fn a_viewer_that_asks_hears_when_the_guest_meant_each_frame_to_be_shown() {
+        let mut rig = Rig::new();
+        rig.stamped_buffers();
+        let first = rig.say(&driver::register(&ring(Look::SDR))).1.expect("a slot");
+        let viewer = rig.connect();
+        viewer.hello(vec![XRGB8888]);
+        viewer.socket.send(&Message::TimingWanted, &[]).unwrap();
+        rig.say(&driver::frame(&FrameDone { present_time: 123_456, windows_frame: 42, ..done(first) }));
+        let viewer = rig.next_ring(viewer);
+
+        let mut timing = None;
+        let frame = (0..MOST_STEPS).find_map(|_| {
+            rig.step();
+            match viewer.socket.receive().unwrap()?.message {
+                Message::Timing(sent) => timing = Some(sent),
+                Message::Frame(frame) => return Some(frame),
+                other => panic!("expected a frame, not {other:?}"),
+            }
+            None
+        });
+        let frame = frame.expect("no frame came");
+        let timing = timing.expect("a frame's timing comes first");
+        let wanted = Timing {
+            generation: frame.generation,
+            slot: frame.slot,
+            present_time: 123_456,
+            windows_frame: 42,
+        };
+        assert_eq!(timing, wanted);
     }
 
     #[test]

@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""The example plugin's program on this PC.
+
+Guesthouse starts it once the machine's desktop is up, in the plugin's folder, with the plugin's socket
+in GUESTHOUSE_PLUGIN_SOCKET, and keeps what it prints as the plugin's log. It says who it is, prints
+each event of the machine, and sends its greeting setting through the guest port "echo" to the
+plugin's service in Windows, which sends it back. Its status line says how that went.
+
+It uses nothing but Python's own library: the plugin link is JSON in SOCK_SEQPACKET packets, with a
+file descriptor beside an answer that brings one, as docs/plugins.md describes, so a plugin can be
+written in any language. Given a socket's path as its argument, it connects there instead, as a
+plugin whose manifest says run = "external" would.
+"""
+
+import json
+import os
+import select
+import socket
+import sys
+import time
+
+PLUGIN = "example"
+LINK_VERSION = 1
+MOST_PACKET_BYTES = 64 * 1024
+MOST_FDS = 4
+EVENTS = [
+    "qemu-up",
+    "qemu-replaced",
+    "agent-ready",
+    "start-finished",
+    "guest-restarting",
+    "signed-in",
+    "nobody-signed-in",
+    "stopping",
+    "stopped",
+]
+PORT = "echo"
+# How long the greeting waits for its echo before it is sent again, and before a port that closed is
+# asked for again.
+AGAIN = 10
+LINE_LONGEST = 4096
+
+
+class LinkClosed(Exception):
+    """Guesthouse closed the plugin's link: the machine stopped, or the plugin was turned off."""
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def close_all(fds):
+    for fd in fds:
+        os.close(fd)
+
+
+class Plugin:
+    def __init__(self, link):
+        self.link = link
+        self.asked = 0
+        self.port_asked = None
+        self.greeting = ""
+        self.port = None
+        self.heard = b""
+        self.sent_at = None
+        self.echoed = False
+        self.may_use_port = False
+        self.refused = None
+
+    def send(self, message):
+        try:
+            self.link.send(json.dumps(message, separators=(",", ":")).encode())
+        except (BrokenPipeError, ConnectionResetError) as error:
+            raise LinkClosed() from error
+
+    def ask(self, kind, **fields):
+        self.asked += 1
+        self.send({"t": kind, "id": self.asked, **fields})
+        return self.asked
+
+    def status(self, level, text):
+        self.send({"t": "status", "level": level, "text": text})
+
+    def receive(self):
+        """The next message and the descriptors that came beside it."""
+        try:
+            data, fds, _flags, _address = socket.recv_fds(self.link, MOST_PACKET_BYTES + 1, MOST_FDS)
+        except ConnectionResetError as error:
+            raise LinkClosed() from error
+        if not data:
+            close_all(fds)
+            raise LinkClosed()
+        return json.loads(data), fds
+
+    def greet(self):
+        """Sends the greeting to the guest. False when the port has closed."""
+        self.heard = b""
+        self.sent_at = time.monotonic()
+        self.echoed = False
+        try:
+            self.port.sendall(self.greeting.encode() + b"\n")
+            return True
+        except OSError:
+            self.port_closed()
+            return False
+
+    def port_closed(self):
+        say("The guest port closed.")
+        self.drop_port()
+        self.status("warn", "The guest port closed. It is asked for again in a moment.")
+
+    def hear_port(self):
+        """Reads what the guest sent back, and says so once a whole line has come."""
+        try:
+            data = self.port.recv(LINE_LONGEST)
+        except OSError:
+            data = b""
+        if not data:
+            self.port_closed()
+            return
+        self.heard = (self.heard + data)[-LINE_LONGEST:]
+        while b"\n" in self.heard:
+            line, _, self.heard = self.heard.partition(b"\n")
+            text = line.decode(errors="replace")
+            say(f"The guest's service sent back: {text}")
+            if text == self.greeting:
+                self.echoed = True
+                self.status("ok", f"The guest's service sent back: {text}")
+
+    def drop_port(self):
+        if self.port is not None:
+            self.port.close()
+        self.port = None
+        self.sent_at = time.monotonic()
+
+    def hear(self, message, fds):
+        kind = message.get("t")
+        if kind == "answer" and message.get("id") == self.port_asked:
+            self.port_asked = None
+            if message.get("ok") and fds:
+                self.refused = None
+                self.port = socket.socket(fileno=fds.pop(0))
+                if self.greet():
+                    self.status("ok", "Sent the greeting to the guest, and waiting for it to come back.")
+            else:
+                # It is asked for again in a while, as a port can come with the machine's next QEMU.
+                said = message.get("error", "The answer brought no port.")
+                if said != self.refused:
+                    say(f"No guest port: {said}")
+                    self.status("warn", said)
+                self.refused = said
+                self.sent_at = time.monotonic()
+        elif kind == "answer" and not message.get("ok"):
+            say(f"Guesthouse refused request {message.get('id')}: {message.get('error')}")
+        elif kind == "event":
+            reason = message.get("reason")
+            say(f"Event: {message.get('kind')}" + (f" ({reason})" if reason else ""))
+        elif kind == "settings":
+            self.greeting = str(message["settings"].get("greeting", self.greeting))
+            say(f"The greeting is now: {self.greeting}")
+            if self.port is not None:
+                self.greet()
+        elif kind == "revoked":
+            capability = message.get("capability")
+            say(f"You took back {capability}.")
+            if capability == "guest-port":
+                self.may_use_port = False
+                self.drop_port()
+                self.status("warn", "It may no longer talk to the guest.")
+        # A type this program doesn't know is left alone: a newer Guesthouse sends one only when asked.
+        close_all(fds)
+
+    def tick(self):
+        """What is due once nothing has come for a while."""
+        if not self.may_use_port or self.sent_at is None or time.monotonic() - self.sent_at < AGAIN:
+            return
+        if self.port is None and self.port_asked is None:
+            self.port_asked = self.ask("guest-port", name=PORT)
+        elif self.port is not None and not self.echoed and self.greet():
+            self.status("warn", "Nothing came back yet. The service in Windows may still be starting.")
+
+    def run(self):
+        try:
+            return self.serve()
+        except LinkClosed:
+            # Ending well tells Guesthouse not to start it again.
+            say("Guesthouse closed the link.")
+            return 0
+
+    def serve(self):
+        self.send({"t": "hello", "v": LINK_VERSION, "plugin": PLUGIN})
+        hello, fds = self.receive()
+        close_all(fds)
+        if hello.get("t") != "hello":
+            say("Guesthouse spoke before its hello.")
+            return 1
+        if hello.get("v") != LINK_VERSION:
+            say(f"Guesthouse speaks version {hello.get('v')} of the plugin link, and this program speaks "
+                f"{LINK_VERSION}.")
+            return 1
+        machine = hello["machine"]
+        granted = hello["granted"]
+        self.greeting = str(hello["settings"].get("greeting", ""))
+        allowed = ", ".join(granted) or "nothing"
+        say(f"Linked to {machine['name']}, a {machine['os']} machine, with {allowed}.")
+        if "events" in granted:
+            self.ask("subscribe", kinds=EVENTS)
+        if "guest-port" in granted:
+            self.may_use_port = True
+            self.port_asked = self.ask("guest-port", name=PORT)
+        else:
+            self.status("ok", "Watching the machine.")
+        while True:
+            watched = [self.link] + ([self.port] if self.port is not None else [])
+            ready, _, _ = select.select(watched, [], [], 1)
+            if self.link in ready:
+                self.hear(*self.receive())
+            if self.port is not None and self.port in ready:
+                self.hear_port()
+            self.tick()
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("GUESTHOUSE_PLUGIN_SOCKET")
+    if not path:
+        say("There is no socket to connect to: Guesthouse gives it in GUESTHOUSE_PLUGIN_SOCKET.")
+        return 2
+    link = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    link.connect(path)
+    with link:
+        return Plugin(link).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

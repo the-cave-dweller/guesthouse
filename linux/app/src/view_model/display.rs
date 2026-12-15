@@ -42,6 +42,10 @@ const BAR_NOTE: &str =
     "The bar over the screen hides, and comes back when the pointer rests at the top edge of the window.";
 const MATCH_NOTE: &str =
     "Windows' screen takes the size of the viewer's window. The screen size above is what it starts with.";
+const MIRROR_NOTE: &str = "A second viewer that only watches, for a program of yours that shows the guest's screen \
+                           itself, such as on another display. A mirror sends the guest nothing, and only your user \
+                           can open it. Off unless you turn it on, as it sees the screen without this window showing \
+                           it.";
 const CARD_NOTE: &str = "Windows here was installed for this card's maker. It can move to another card of the same \
                          maker while it's off. For another maker's card, make a new machine.";
 const AMD_NOTE: &str = "An AMD card gives the guest a virtio GPU on it. The guest builds its Mesa for it once, and \
@@ -226,6 +230,13 @@ fn viewer(machine: &Machine) -> CardVm<DisplayRow> {
             "Windows' screen follows the window's size",
             MATCH_NOTE,
             machine.sizes_to_window(),
+        ));
+        rows.push(switch(
+            DisplaySwitch::Mirror,
+            "Allow a Mirror",
+            "A program of yours can show the screen too, from the next start",
+            MIRROR_NOTE,
+            machine.allow_mirror,
         ));
     }
     CardVm { title: "Viewer".to_owned(), note: String::new(), rows }

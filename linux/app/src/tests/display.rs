@@ -168,6 +168,21 @@ fn the_viewer_switches_save_and_say_the_screen_s_keys() {
 }
 
 #[test]
+fn only_a_windows_machine_s_viewer_card_allows_a_mirror_and_it_is_saved() {
+    let scratch = Scratch::new();
+    let mut app = app_with(&scratch, machines(&scratch));
+    let viewer = area(&app, 0).viewer.unwrap();
+    assert_eq!(
+        switch_of(&viewer.rows, DisplaySwitch::Mirror).map(|(on, edit, _)| (on, edit)),
+        Some((false, true))
+    );
+    assert!(switch_of(&area(&app, 1).viewer.unwrap().rows, DisplaySwitch::Mirror).is_none());
+    act(&mut app, display(DisplayAction::Toggle(DisplaySwitch::Mirror)));
+    run_jobs(&mut app);
+    assert!(load(&app.context, "w11").unwrap().allow_mirror);
+}
+
+#[test]
 fn an_nvidia_windows_machine_has_dlss_and_the_memory_clock_on_advanced() {
     let scratch = Scratch::new();
     let mut app = app_with(&scratch, machines(&scratch));

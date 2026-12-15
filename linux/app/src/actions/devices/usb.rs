@@ -88,11 +88,7 @@ fn device(app: &App, machine: &Machine, id: &str) -> Option<UsbDevice> {
 pub fn attach(app: &mut App, machine: &Machine, id: &str) {
     let Some(device) = device(app, machine, id) else { return };
     if !device.can_open(&app.context) {
-        let body = format!(
-            "This user cannot open {}. Run this once in a terminal, then attach it again. It gives every \
-             device of this kind to your user alone, until the rule is taken out, which uninstall.sh offers.",
-            device.name
-        );
+        let body = device.cannot_open_text();
         let commands = device.access_command();
         app.areas.devices.question = Some((machine.id.clone(), Asked::RootStep { body, commands }));
     } else if device.roles.is_empty() {

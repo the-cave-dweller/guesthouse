@@ -353,6 +353,11 @@ pub struct Machine {
     /// of the file when off, so an older build can still read it.
     #[serde(default, skip_serializing_if = "is_off")]
     pub allow_mcp: bool,
+    /// Has the daemon serve a mirror beside the machine's screen, for a program of the user's that
+    /// shows the guest's screen itself: see [`crate::daemon::DaemonStart::with_mirror`]. It counts from
+    /// the next start. Left out of the file when off, so an older build can still read it.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub allow_mirror: bool,
     /// The glyph and the colour of the machine's icon in the sidebar, by the words the app's
     /// `MachineGlyph` and `MachineTint` keep them by. None is the kind's own. Left out of the file
     /// when none, so an older build can still read it.
@@ -426,6 +431,7 @@ impl Machine {
             throwaway: false,
             system_drive: None,
             allow_mcp: false,
+            allow_mirror: false,
             icon: None,
             icon_color: None,
         }

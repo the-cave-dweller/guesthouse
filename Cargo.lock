@@ -2254,6 +2254,7 @@ dependencies = [
  "guesthouse-app-core",
  "guesthouse-basics",
  "guesthouse-mcp-core",
+ "guesthouse-plugins-core",
  "guesthouse-remote-view-core",
  "guesthouse-ui",
  "jiff 1.1.0",
@@ -2289,6 +2290,7 @@ dependencies = [
  "guesthouse-jail",
  "guesthouse-mcp-core",
  "guesthouse-nbd-server",
+ "guesthouse-plugins-core",
  "guesthouse-recipes-core",
  "guesthouse-relay",
  "guesthouse-remote-view-core",
@@ -2522,6 +2524,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guesthouse-example-echo"
+version = "0.20.1"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "guesthouse-frame-socket"
 version = "0.20.1"
 dependencies = [
@@ -2743,6 +2752,17 @@ dependencies = [
 [[package]]
 name = "guesthouse-p9"
 version = "0.20.1"
+
+[[package]]
+name = "guesthouse-plugins-core"
+version = "0.20.1"
+dependencies = [
+ "guesthouse-basics",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml 1.2.3+spec-1.1.0",
+]
 
 [[package]]
 name = "guesthouse-presenter"

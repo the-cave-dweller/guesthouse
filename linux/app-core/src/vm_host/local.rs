@@ -378,6 +378,9 @@ impl LocalHost<'_> {
         if !choice.daemon_jailed {
             start = start.without_jail();
         }
+        if machine.allow_mirror || crate::plugins::wants_mirror(self.context, machine) {
+            start = start.with_mirror();
+        }
         if let Some(maker) = machine.windows_maker() {
             start = start.on_card(maker, &machine.amd_gpu)?;
             if maker == GpuMaker::Amd {
@@ -428,6 +431,11 @@ impl VmHost for LocalHost<'_> {
         // QEMU opens whatever a disk's header names, jailed or not, and it may have written the header.
         plan.checked_backing_files()?;
         self.context.make_run_folder(Some(plan.slot))?;
+        // What the plugins' program hands out while this QEMU runs. Without it, it hands out none.
+        let _ = crate::plugins::keep_started_ports(
+            &self.context.notes_folder(Some(plan.slot)),
+            &plan.plugin_ports,
+        );
         // Before anything is started, so a drive that can't be had leaves nothing running.
         let drives = OpenDrives::open(self.context, &plan.opened_drives())?;
         let mut kept = self.throwaway.lock().unwrap_or_else(PoisonError::into_inner);
@@ -495,6 +503,7 @@ impl VmHost for LocalHost<'_> {
         self.end_passt();
         crate::remote_view::end(self.context, None);
         crate::remote_view::sweep_clocks(self.context, machine);
+        crate::plugins::end(self.context, None);
         if machine.has_gpu() {
             self.release()?;
         }
@@ -508,6 +517,7 @@ impl VmHost for LocalHost<'_> {
         if qemu_pid(self.context, None).is_none() {
             self.end_passt();
             crate::remote_view::end(self.context, None);
+            crate::plugins::end(self.context, None);
         }
         for pid in self.daemons() {
             terminate(Some(pid));

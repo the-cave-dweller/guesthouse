@@ -57,6 +57,17 @@ fn a_machine_on_an_intel_card_names_it_to_the_daemon() {
     assert!(named && !out.contains("GUESTHOUSE_AMD_CARD"), "{out}");
 }
 
+#[test]
+fn a_machine_that_allows_a_mirror_has_its_daemon_serve_one() {
+    let scratch = Scratch::new();
+    let context = scratch_context(&scratch);
+    make(&context, "win", "Win", Kind::Windows);
+    assert!(!said(&context, "command win").0.contains("GUESTHOUSE_MIRROR"));
+    assert_eq!(said(&context, "set win allow-mirror on").1, Ok(()));
+    let out = said(&context, "command win").0;
+    assert!(out.lines().any(|line| line.trim_start().starts_with("GUESTHOUSE_MIRROR=1")), "{out}");
+}
+
 /// Every word of the fixture that names no path is a word of the guest's machine, and must be there,
 /// in the same order. The paths differ with the PC, and the two memory paths are what this changes.
 #[test]

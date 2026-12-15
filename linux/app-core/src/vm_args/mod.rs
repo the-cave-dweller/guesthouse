@@ -16,6 +16,7 @@ mod macos;
 mod nic;
 mod own_linux;
 mod passt_age;
+mod plugin_ports;
 mod qemu_jail;
 mod remote_view_forward;
 mod serial;
@@ -250,6 +251,8 @@ pub struct VmPlan {
     /// The files the machine's disk is built on, as its settings name them. A start refuses a disk
     /// whose header names others.
     pub backing_files: Vec<BackingFile>,
+    /// The guest ports of the plugins the machine runs: see `plugin_ports.rs`.
+    pub plugin_ports: Vec<crate::plugins::PlannedPort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +302,7 @@ impl VmPlan {
         };
         let mac = card_address(context, machine, &boot);
         let shape = machine.system_drive.as_ref().map(|drive| crate::system_drive::Shape::of(context, drive));
+        let plugin_ports = plugin_ports::plugin_ports_for(context, machine, &boot);
         Self {
             boot,
             slot,
@@ -371,6 +375,7 @@ impl VmPlan {
             drives_by_path: None,
             throwaway: None,
             backing_files: machine.backing_files.clone(),
+            plugin_ports,
             run_folder,
         }
     }

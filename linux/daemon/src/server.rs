@@ -8,9 +8,10 @@ use crate::gpu_note::write_note;
 use crate::ports::{Connection, Connections, Port, readable, wait};
 use crate::router::{Channel, Router};
 use crate::use_note::UseNote;
-use crate::viewer::ViewerPort;
+use crate::viewer::{Role, ViewerPort};
 use guesthouse_backend::{Backend, GuestMemory};
 use guesthouse_core::Waiting;
+use guesthouse_frame_socket::MIRROR_SOCKET_NAME;
 use guesthouse_messages::indirect::Look;
 use guesthouse_transport::FrameStream;
 use std::fs::{self, Permissions};
@@ -48,7 +49,10 @@ const VIEWER_SOCKET: usize = CHANNEL_PLACES + 1;
 /// no dealing-with: whatever it woke the loop for is re-read by the poll below, as every tick
 /// re-reads it.
 const GPU_WAKE: usize = CHANNEL_PLACES + 2;
-const ALL_PLACES: usize = CHANNEL_PLACES + 3;
+/// The mirror's two places, last, empty unless the daemon serves one.
+const MIRROR_LISTENER: usize = CHANNEL_PLACES + 3;
+const MIRROR_SOCKET: usize = CHANNEL_PLACES + 4;
+const ALL_PLACES: usize = CHANNEL_PLACES + 5;
 /// QEMU runs as the same user, and nobody else has business with these.
 pub(crate) const OWNER_ONLY: u32 = 0o600;
 
@@ -57,6 +61,8 @@ pub struct Server<B, M> {
     router: Router<B, M>,
     ports: Vec<Port>,
     viewers: ViewerPort,
+    /// A second viewer's socket, only when the daemon was asked to serve one.
+    mirror: Option<ViewerPort>,
     waiting: Waiting,
     urgent_since: Option<Instant>,
     /// The descriptor the GPU's interrupts post to, when the backend has one.
@@ -96,13 +102,14 @@ impl<B: Backend, M: GuestMemory> Server<B, M> {
             fs::set_permissions(&path, Permissions::from_mode(OWNER_ONLY))?;
             ports.push(Port { channel, listener, connection: None, backlog: false });
         }
-        let viewers = ViewerPort::bind(run_folder)?;
+        let viewers = ViewerPort::bind(run_folder, Role::Viewer)?;
         write_note(run_folder, false)?;
         display_note::write_note(run_folder, None)?;
         Ok(Self {
             router,
             ports,
             viewers,
+            mirror: None,
             waiting: Waiting::Nothing,
             urgent_since: None,
             wake: None,
@@ -116,6 +123,15 @@ impl<B: Backend, M: GuestMemory> Server<B, M> {
             said_screen: None,
             use_note,
         })
+    }
+
+    /// Serves a mirror as well, on its own socket in the run folder: a second viewer that shares the
+    /// viewer's frames, for a program of the user's that shows the guest's screen itself. Only before
+    /// the jail's calls are locked, as that leaves no way to make a socket.
+    pub fn serve_mirror(&mut self) -> io::Result<()> {
+        self.mirror = Some(ViewerPort::bind(&self.run_folder, Role::Mirror)?);
+        log::info!("serving a mirror on {}", self.run_folder.join(MIRROR_SOCKET_NAME).display());
+        Ok(())
     }
 
     /// Whether QEMU counts as gone at this moment, for a test.
@@ -225,6 +241,14 @@ impl<B: Backend, M: GuestMemory> Server<B, M> {
         if blocked {
             descriptors[VIEWER_SOCKET].events |= libc::POLLOUT;
         }
+        if let Some(mirror) = &self.mirror {
+            let (listener, socket, blocked) = mirror.wait_on();
+            descriptors[MIRROR_LISTENER].fd = listener;
+            descriptors[MIRROR_SOCKET].fd = socket;
+            if blocked {
+                descriptors[MIRROR_SOCKET].events |= libc::POLLOUT;
+            }
+        }
         wait(&mut descriptors, timeout)?;
         for (index, pair) in descriptors[..CHANNEL_PLACES].as_chunks::<2>().0.iter().enumerate() {
             if pair[1].revents != 0 {
@@ -255,6 +279,14 @@ impl<B: Backend, M: GuestMemory> Server<B, M> {
         if descriptors[VIEWER_LISTENER].revents != 0 {
             self.viewers.accept(session);
         }
+        if let Some(mirror) = &mut self.mirror {
+            if descriptors[MIRROR_SOCKET].revents != 0 {
+                mirror.read(session);
+            }
+            if descriptors[MIRROR_LISTENER].revents != 0 {
+                mirror.accept(session);
+            }
+        }
         if self.wake.is_some() && descriptors[GPU_WAKE].revents != 0 {
             self.router.session_mut().gpu_woke(Instant::now());
         }
@@ -265,6 +297,9 @@ impl<B: Backend, M: GuestMemory> Server<B, M> {
             self.handle_frames(index);
         }
         self.router.session_mut().offer_frames(&mut self.viewers);
+        if let Some(mirror) = &mut self.mirror {
+            self.router.session_mut().offer_mirror(mirror);
+        }
         self.keep_the_app_told();
         let session = self.router.session();
         self.use_note.tell(Instant::now(), || session.video_use());

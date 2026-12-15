@@ -35,6 +35,15 @@ pub struct FrameLight {
     pub mastering: Option<Mastering>,
 }
 
+/// When the guest meant a frame to be shown, as its driver said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameTiming {
+    /// When Windows wants it shown, in the guest's performance counter.
+    pub present_time: u64,
+    /// Windows' own count of the pictures it presented.
+    pub windows_frame: u32,
+}
+
 /// A frame the guest has sent, whose pass may still be running on the GPU.
 #[derive(Debug)]
 pub(crate) struct Landing {
@@ -42,6 +51,7 @@ pub(crate) struct Landing {
     pub targets: Vec<Target>,
     pub deadline: Instant,
     pub light: FrameLight,
+    pub timing: FrameTiming,
 }
 
 /// A REGISTER whose stamps can't be read until the guest's queues have written them.
@@ -66,6 +76,8 @@ pub(crate) struct IndirectRing {
     pub landing: VecDeque<Landing>,
     /// What came with the frame in each slot.
     pub light: Vec<Option<FrameLight>>,
+    /// When the guest meant the frame in each slot to be shown.
+    pub timing: Vec<Option<FrameTiming>>,
     /// The next viewer needs its own descriptors.
     pub needs_export: bool,
     /// An export failed, which isn't worth trying on every turn of the loop.

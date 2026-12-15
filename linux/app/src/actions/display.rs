@@ -212,6 +212,10 @@ fn toggle(app: &mut App, machine: &Machine, switch: DisplaySwitch) {
             let off = machine.sizes_to_window();
             plain(app, id, "match the window", move |machine| machine.window_size_off = off);
         }
+        DisplaySwitch::Mirror => {
+            let on = !machine.allow_mirror;
+            plain(app, id, "allow a mirror", move |machine| machine.allow_mirror = on);
+        }
         DisplaySwitch::GpuPreview => {
             let on = !machine.gpu_preview;
             plain(app, id, "gpu preview", move |machine| machine.gpu_preview = on);

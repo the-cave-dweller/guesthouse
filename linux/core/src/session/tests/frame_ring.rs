@@ -1,9 +1,14 @@
 //! The frame ring through a session: a screen's copies with the stand-in backend, and a pretend sink.
 
+use super::indirect::{done, registered, say};
 use super::*;
-use crate::{CopyOrder, Delivery, Frame, FrameRing, FrameSink, ViewerFacts};
+use crate::{CopyOrder, Delivery, Frame, FrameRing, FrameSink, FrameTiming, ViewerFacts};
 use guesthouse_backend::FileRange;
+use guesthouse_messages::indirect::FrameDone;
+use guesthouse_messages::indirect::as_the_driver_sends as driver;
 use std::os::fd::BorrowedFd;
+
+mod mirror;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 480;
@@ -105,7 +110,29 @@ fn a_viewer_gets_a_ring_for_the_screens_size_and_its_picture() {
     let frame = sink.frames[0];
     assert_eq!((frame.generation, frame.sequence), (ring.generation, 1));
     assert_eq!((frame.picture.width, frame.picture.height, frame.picture.pitch), (640, 480, 2560));
+    assert_eq!(frame.timing, None, "only the display driver says when a frame is meant to be shown");
     assert_eq!(session.backend().slot_copies.len(), 1);
+}
+
+#[test]
+fn each_display_driver_frame_brings_when_the_guest_meant_it_to_be_shown() {
+    let early = FrameTiming { present_time: 1_000_000, windows_frame: 7 };
+    let late = FrameTiming { present_time: 1_166_667, windows_frame: 8 };
+    let said = |slot, timing: FrameTiming| {
+        let FrameTiming { present_time, windows_frame } = timing;
+        driver::frame(&FrameDone { present_time, windows_frame, ..done(Some(slot)) })
+    };
+    let (mut session, first) = registered();
+    session.viewer_arrived();
+    let mut sink = Sink::new();
+    let second = say(&mut session, PROCESS, &said(first, early)).1.expect("another slot");
+    let _ = session.poll(Instant::now());
+    session.offer_frames(&mut sink);
+    say(&mut session, PROCESS, &said(second, late));
+    let _ = session.poll(Instant::now());
+    session.offer_frames(&mut sink);
+    let shown: Vec<_> = sink.frames.iter().map(|frame| (frame.slot, frame.timing)).collect();
+    assert_eq!(shown, [(first, Some(early)), (second, Some(late))]);
 }
 
 #[test]

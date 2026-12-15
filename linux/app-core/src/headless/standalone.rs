@@ -109,6 +109,9 @@ fn daemon_steps(context: &Context, plan: &VmPlan, machine: &Machine) -> Result<(
     if let Some(files) = &plan.memory_by_path {
         start = start.with_memory_files(files);
     }
+    if machine.allow_mirror {
+        start = start.with_mirror();
+    }
     if let Some(maker) = machine.windows_maker() {
         start = start.on_card(maker, &machine.amd_gpu)?;
         if maker == GpuMaker::Amd {

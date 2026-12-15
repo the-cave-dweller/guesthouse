@@ -3,6 +3,7 @@
 //! A sink hears of rings of buffers and the frames in them, and knows nothing of how a frame came to
 //! be. It's offered these from the main loop and never from a message's handler, so a slow viewer
 //! can't reach the guest. What a sink can't take now is offered again, and until then it stays here.
+//! A mirror is a second sink, offered the same rings and frames after the viewer.
 
 mod cursor;
 mod indirect;
@@ -13,14 +14,12 @@ pub(crate) use cursor::Cursor;
 pub use cursor::CursorShape;
 /// The slots' bookkeeping is `guesthouse-frames-core`'s; this keeps the old path.
 pub use guesthouse_frames_core::slots::{NotTheViewers, Slots};
-pub use indirect::FrameLight;
+pub use indirect::{FrameLight, FrameTiming};
 pub(crate) use indirect::{GuestSlot, IndirectRing, Landing, Registering, ReplyWaiting};
 pub use picture::Picture;
 pub use ring::FrameCounts;
 pub use ring::ViewerFacts;
-pub(crate) use ring::{
-    AsyncCopyInFlight, LiveRing, RING_SLOTS, RingSyncState, ScreenFrames, SlotInFlight, SlotMemory,
-};
+pub(crate) use ring::{AsyncCopyInFlight, LiveRing, RingSyncState, ScreenFrames, SlotInFlight, SlotMemory};
 
 use guesthouse_backend::RingTiling;
 use guesthouse_messages::indirect::{CursorMove, Look};
@@ -46,6 +45,8 @@ pub struct Frame {
     pub look: Look,
     /// What the guest said about this frame's brightness, if it said anything.
     pub light: Option<FrameLight>,
+    /// When the guest meant it to be shown, if it said: only its display driver does.
+    pub timing: Option<FrameTiming>,
     /// The tiles the frame is laid out in, or `None` for rows.
     pub tiling: Option<RingTiling>,
     /// Explicit sync `(acquire_point, release_point)` on the ring's timelines, if active.

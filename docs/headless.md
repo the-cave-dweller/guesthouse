@@ -3,8 +3,9 @@
 `guesthouse-vm` makes, starts and stops machines from a terminal. It has no window, so it runs on a PC with no desktop, over ssh. It's in the same folder as the app, which is `~/.local/lib/guesthouse/current` after `install.sh`. `install.sh` also puts a `guesthouse-vm` command in `~/.local/bin`, so it runs by name where that folder is on your PATH. It makes the same calls the app does, so a machine made or started here is the app's too, and the other way round.
 
 ```
-guesthouse-vm list
-guesthouse-vm status NAME
+guesthouse-vm list [--json]
+guesthouse-vm status NAME [--json]
+guesthouse-vm events [NAME] [--json]
 guesthouse-vm start NAME [--no-wait]
 guesthouse-vm stop NAME
 guesthouse-vm off NAME
@@ -15,6 +16,17 @@ guesthouse-vm take-snapshot NAME SNAPSHOT
 guesthouse-vm go-back NAME [SNAPSHOT] [--yes]
 guesthouse-vm delete-snapshot NAME SNAPSHOT [--yes]
 guesthouse-vm idle NAME [--minutes N]
+guesthouse-vm usb NAME list [--json]
+guesthouse-vm usb NAME attach DEVICE [--yes]
+guesthouse-vm usb NAME detach DEVICE
+guesthouse-vm plugins list [NAME] [--json]
+guesthouse-vm plugins install FOLDER
+guesthouse-vm plugins enable NAME PLUGIN [--yes --sha256 HASH]
+guesthouse-vm plugins set NAME PLUGIN KEY VALUE
+guesthouse-vm plugins disable NAME PLUGIN
+guesthouse-vm plugins remove PLUGIN [--yes]
+guesthouse-vm plugins logs NAME PLUGIN
+guesthouse-vm pin NAME vcache|other|all|CPUS
 guesthouse-vm windows NAME [--json]
 guesthouse-vm app NAME PROGRAM [--start-menu]
 guesthouse-vm apps NAME
@@ -41,7 +53,7 @@ guesthouse-vm import FILE [--name NAME]
 guesthouse-vm lean NAME [--no-wait]
 guesthouse-vm scan-all NAME [--no-wait]
 
-guesthouse-vm show NAME
+guesthouse-vm show NAME [--json]
 guesthouse-vm set NAME SETTING VALUE
 guesthouse-vm forward NAME add|remove tcp|udp HOST GUEST
 
@@ -57,6 +69,51 @@ NAME is a machine's id, or its name in any case. If a name fits two machines, it
 - `stop` asks the guest to shut down and waits. If the guest doesn't shut down in time, the VM is turned off and it says so. `off` is Force Off: the power is cut and the guest gets no chance to save anything.
 - A Windows machine with `auto-snapshot` on takes a snapshot first at a start when a change that can leave Windows unable to come up is due, as the app's Start does. See [A snapshot before a risky start](#a-snapshot-before-a-risky-start).
 - `log` says where the log is and shows the end of it. The log is one file for every machine, so the lines aren't sorted by machine.
+
+## Following what machines do
+
+`events NAME` prints a line each time the machine changes: it starts, its start takes a step, it is up, Windows restarts, a task runs in it, it stops. With no NAME it follows every machine, and a machine made meanwhile from its first look. It runs until it is ended, with Ctrl+C or by whoever reads it going away, which it notices within a second whether or not anything has changed, and a machine it alone follows that is removed ends it too. It changes nothing and asks the guest nothing. It looks once a second, at what `status` looks at: each slot's task file and the processes that are running. So it follows a machine whatever started it, the app, another `guesthouse-vm` or a task, and with the app closed. A step that comes and goes between two looks is not said, where `start` says it, as `start` reads its own task's steps from the log.
+
+`--json` makes each line one JSON object, for a program to read. `status NAME --json` is one such object, without `event` and `time` and with `notes`, the sentences `status` prints after the state. The fields keep their names and meanings. New ones can come, so a reader should pass over a field it doesn't know.
+
+| Field | What it is |
+|---|---|
+| `event` | What happened, from the list below. |
+| `time` | When it was seen, in seconds since 1970. |
+| `id`, `name` | The machine's id, and its name. |
+| `os` | `windows`, `linux` or `plain`, as `list --json` says it. |
+| `state` | `off`, `starting`, `installing`, `running` or `stopping`. |
+| `task` | The action of the task running for the machine, such as `start`, `stop`, `after_reboot` or `recipe`, or `null` with none. |
+| `step` | What that task is doing, in the words the app shows. Empty with no task. |
+| `error` | What went wrong last, or a note the machine runs on with. Empty when there is nothing. |
+| `slot` | Which VM slot it is in, while it runs or has a task, or `null`. |
+| `boots` | How many times the guest has booted since its VM last started, where its firmware says so on the serial port, or 0. |
+
+The first line for each machine is `now`, the machine as it is. The others are:
+
+- `starting`, `installing`, `stopping`: it is in that state now. The line has the task that put it there and its first step.
+- `step`: the task took its next step, which is in `step`.
+- `ready`: a start or an install has finished and the machine is running. For a Windows machine its desktop is up and set up, or it waits at its sign-in screen, with a note in `error` saying so.
+- `running`: it is running, and wasn't starting at the last look: a VM started some other way, such as the one `command` prints, or a stop that left it running.
+- `failed`: a start or an install ended with the machine off, and `error` says why.
+- `stopped`: it is off. It may have been stopped, turned off or shut down from inside the guest, and the line doesn't tell these apart. If the app was open, `status` says when nobody here stopped it.
+- `task-started`, `task-finished`: a task that leaves the state as it was, such as setting up the display or running a recipe again. The `task-finished` line names the task that finished, and has its error.
+- `guest-restarted`: the guest booted again in the same VM, as Windows does when it restarts. A start can restart Windows too, so it can come while the state is `starting`. When the app is open it sets the desktop up again after a restart, which comes as an `after_reboot` task.
+- `removed`: the machine is gone from the library. The line has it as it was last seen.
+
+`show NAME --json` is the machine's settings as one object, with the keys and words that `show` prints, and its closing sentences in `notes`.
+
+## Moving a running machine's vCPUs
+
+`pin` moves the vCPUs of a running machine, without a restart. A machine's start places them once, with Core Pinning, and nothing moves them after, so this is for a change while the guest runs: onto the V-Cache cores while a game plays in it and back once it ends, or onto cores you name to try them out.
+
+- `vcache` is the cores beside the 3D V-Cache, on an AMD part that has it on one of its dies, and `other` is every other CPU. A CPU without V-Cache has neither.
+- `CPUS` is CPUs as the kernel numbers them, such as `0-7,16-23`.
+- `all` puts them back where the machine's start puts them: on the cores Core Pinning chose if it is on, and on every CPU if it is off.
+
+Each vCPU gets a CPU of its own where they fit, as a start with Core Pinning gives them: a whole core for each, or both threads of a core for each two if the guest was told of cores with two threads when it started, which a move doesn't change. QEMU's own threads, for its disks, network and display, go to the CPUs the vCPUs don't have. Where the vCPUs don't fit one to a CPU, they and QEMU's own threads share the CPUs asked for. A core another running machine's vCPUs are pinned to is not given out. It says where they went, and the log has the same line, starting with `pin:`.
+
+The machine's settings don't change, so its next start is as it would have been. A machine that is off is refused: Core Pinning in the app is the setting for its starts.
 
 ## Reading how busy a machine is
 
@@ -102,6 +159,32 @@ The viewer is one for each machine, whatever starts it. It holds a lock in the m
 The entries are `guesthouse-ID-PROGRAM.desktop` in `$XDG_DATA_HOME/applications` (`~/.local/share/applications`) and the icons are in `$XDG_DATA_HOME/icons/hicolor/48x48/apps`. Nothing is written anywhere else, and what the guest says of a program cannot make a file name or a second line in an entry. Removing a machine, in the app or with `remove`, removes its entries and their icons, and no other machine's.
 
 The file's name is also the app id that the program's windows carry in the viewer, so the desktop's task bar puts the windows of one program under one entry, with that entry's name and icon. A program that has no entry of the user's gets a hidden one (`NoDisplay=true`) written by the viewer, which has the same effect and does not show in the menu. A program that has no Start menu shortcut has no icon yet.
+
+## USB devices
+
+`usb NAME list` shows what is plugged into this PC, a line each, as the app's USB Devices card does: the device's id, such as `usb-2-9` for bus 2 and address 9, its vendor and product ids, and its name, with what this PC is using it for, whether the machine has it, and whether this user can open it. Hubs aren't in it, as QEMU can't pass one on. `--json` prints the same as one line of JSON, with the bus and address apart. A machine that is off has nothing attached, and is not asked.
+
+`usb NAME attach DEVICE` gives a running machine a device, by its id or by its vendor and product ids, such as `abcd:0001`, when only one device plugged in has them. It is the app's Attach, by the same calls: Guesthouse opens the device and hands it to QEMU open, as a jailed QEMU can't open one itself. The device stops working on this PC until `usb NAME detach DEVICE` gives it back, or the machine stops. Two things stop it first, as they do in the app. A device this user can't open needs a udev rule, which is the one step that needs root, and `attach` prints it to run once. A device this PC is using, as a keyboard, a mouse, sound, a disk or wireless, goes only with `--yes`. Unmount a disk first.
+
+The ids are QEMU's for the device, so the app's card and `usb list` show the same attached devices, whichever attached them. A device that is unplugged and plugged in again can get another address, and so another id. One unplugged while a machine has it stays attached in QEMU under its old id, and `usb list` shows that id as no longer plugged in, with `"plugged_in": false` and only the id, bus and address in `--json`. `usb NAME detach` with that id removes it.
+
+## Plugins
+
+A plugin is a program of its own that works beside a machine, which anyone can write. Each is a folder with a `plugin.toml` that says what it is and what it asks for. [Writing a plugin](plugins.md) is for writing one. `plugins list` shows the plugins on this PC, the app's own and yours, and with a machine, whether each is on for it and how it runs: off, waiting for you to say yes again, running, starting again, or stopped with why, and the line its program last said. `--json` prints the same as one object, with `plugins`, a list with each plugin's id, name, version, `source` (`app` or `yours`), folder, `run` (`program`, `external` or `none`), capabilities and `settings`, and with a machine a `machine` object: `enabled`, `waits` and `unfit` (a sentence, or null), `log` and `settings`, each of its settings' value on that machine by key, and while it runs `state`, `connected`, `reason`, `status` and `socket`; and `problems`, each folder that isn't a plugin, with why. Each plugin's `settings` are its manifest's `[[setting]]` rows, each with its `key`, `label`, `kind`, `default` and `scope`, and `choices`, `min`, `max` or `longest` where it has them.
+
+`plugins install FOLDER` copies a plugin's folder into yours, `~/.config/guesthouse/plugins/ID`, once its manifest and every file in it are checked, each file of its Windows payload against the SHA-256 the manifest gives it too, in place of an earlier copy. A folder with a link in it is refused. A machine that had the earlier copy on asks again, as it agreed to other files.
+
+`plugins enable NAME PLUGIN` turns a plugin on for a machine. The first time, and whenever its files changed or it asks for more, it says what the plugin may do and the SHA-256 of its folder, and goes ahead only with `--yes --sha256 HASH`, that SHA-256: its program runs as you, and what it asks for limits only what Guesthouse hands it. A plugin whose folder changed after it said so asks again, so a yes is only ever for what you read. A running machine starts it at once, and starts every plugin it has on once its start is done. `plugins disable NAME PLUGIN` turns it off, keeping what you agreed to, and a running machine ends it. `plugins set NAME PLUGIN KEY VALUE` sets one of the settings its manifest declares, once the setting's row takes the value: a toggle is `on` or `off`, a choice one of its choices, a number a whole number within its limits, and a text one line. A setting whose scope is `machine` is kept for that machine, which must have the plugin added, and one whose scope is `app` for every machine. A running machine's plugin is told the new values at once. `plugins remove PLUGIN --yes` takes one of yours off every machine and deletes it. One that comes with the app stays, to be turned off for each machine.
+
+`plugins logs NAME PLUGIN` says where the plugin's program writes on that machine, in `~/.local/state/guesthouse/plugin-logs/`, and prints the end of it. Each start of the machine begins a new log, and keeps the one before beside it.
+
+A plugin whose manifest says `run = "external"` has a program you start yourself. While the machine runs, it connects to the socket `plugins list NAME --json` gives, and says which plugin it is.
+
+A plugin's guest ports, the ways to its own program in the guest that its manifest declares, are made when the machine starts, so turning on a plugin with one while the machine runs gives it the port from the next start. A TCP port is forwarded from a loopback port QEMU picks, as the agent's is, and the plugin is told which; Windows' firewall lets it in from this PC's end of QEMU's network only, for each port the plugin's Windows payload names in its `firewall`, and a rule for a port no plugin has any more goes at the next start. A serial port is a virtio serial port of the plugin's own, `com.ruxn.guesthouse.plugin.ID.PORT` in the guest, and the plugin is handed the connection to it. Two plugins on one machine can't have the same TCP port in the guest: the one first by id has it. A machine has at most 30 serial ports for its plugins, and a macOS or Android machine has none. Ports Guesthouse's own programs listen on in the guest are never a plugin's.
+
+A plugin's Windows payload, the files its manifest lists in its `guest/windows` folder, is installed in a Windows machine at its start, once the desktop is up and before the plugin's program starts, and again whenever anything its manifest says of the payload changes, so a snapshot from before an update is brought up to date too. A plugin that waits for you to say yes again, as one whose files changed, keeps the payload Windows has until you do. Guesthouse sends the files through its agent, Windows checks each one's SHA-256, and Guesthouse's own script installs them in `C:\Program Files\Guesthouse Plugins\ID`. Its service, `GuesthousePlugin_ID`, starts with Windows and again when it stops, as SYSTEM unless the manifest names a smaller account. Its session program starts for whoever signs in, from Windows' Run key, and once installed, at once for whoever is at the console. Each installer in `run_once` runs once, in order, as SYSTEM, when the payload is installed; one that asks for Windows to restart is said once the start is done, and Windows is never restarted for it. `C:\ProgramData\Guesthouse Plugins\ID` holds `key.txt`, a key that is new at each start and that the plugin's program on this PC is given in its hello, which only SYSTEM, administrators and the plugin's service can read, so read it again for each connection; and `state`, a folder for files of the plugin's own, which its service may change. Neither folder is one of Guesthouse's own, so Guesthouse's own updates in the guest leave a plugin as it is. Turning a plugin off for a machine, or removing it, takes its payload out of the guest at once while the machine runs, and at its next start otherwise; what an installer put in Windows stays, for its own uninstaller.
+
+What else a plugin may ask for, it asks over its socket, and Guesthouse does it only when you granted it on that machine, one request at a time, and at most 30 a minute for each plugin. `watch-screen` hands it a connection to the machine's mirror, as [A viewer of your own](frame-socket.md) has it: a Windows machine that runs such a plugin serves a mirror from its next start, whatever Allow a Mirror says, and one plugin holds it at a time, until its link closes. `move-vcpus` moves the machine's vCPUs as `pin` does. `usb-devices` lists, attaches and detaches only the devices plugged in that the plugin's list matches, by the ids `usb list` shows; one this PC is using, as a keyboard, goes only when the list names its product, not its maker alone. `show-screen` opens the machine's screen, or brings it forward, and can have it fill a monitor, by its connector's name, such as `DP-1`, which on X11 is the monitor the screen is on.
 
 ## Making a machine
 
@@ -162,11 +245,12 @@ A Windows machine gets Remote Desktop and no SSH, as the dialog starts it. `--re
 | `stream-clocks` | on or off: whether the card's memory clock is held up while another device views the machine, which makes the pictures sooner and costs the card's idle power. A running machine takes it at once. [NVIDIA](card-support.md#nvidia-caveats) | Windows on an NVIDIA card |
 | `remote-view` | on or off: whether other devices on the network can view the machine through remoteman, a preview. A running machine is shared, or stops being shared, at once. Pairing a device is the app's. [Remote view](remote-view.md) | Windows |
 | `ssh` | on or off | Windows |
+| `allow-mirror` | on or off: whether the machine's daemon serves a mirror on `mirror.sock` in the run folder, a second viewer that only watches, for a program of yours that shows the guest's screen itself. It's off unless you turn it on, as a mirror sees the screen without the machine's window showing it. It counts from the next start. `GUESTHOUSE_MIRROR=1` in the app's environment still turns it on for every machine the app starts | Windows |
 | `vendor-id` | `retry`: a machine kept on Microsoft's vendor ID after starts without its GPU has its card maker's tried again at the next start. Some games will not start on Microsoft's. It counts from the next start. | Windows |
 | `backing-files` | the files a disk built by hand on another file is built on, nearest first, with a colon between them, or `none`. See [A disk built on another file](#a-disk-built-on-another-file) | all |
 | `system-drive` | a whole drive of this PC for Windows to start from in place of the disk image, by its name under `/dev/disk/by-id` or a path to the drive's device, or `none`. See [Starting from a drive of this PC](#starting-from-a-drive-of-this-pc) | Windows |
 
-These are the settings pages' own checks, and a running machine refuses what the page greys out, which is all of them except `screen`, `refresh`, `window-speed`, `dlss`, `remote-desktop`, `ssh`, `app-windows`, `remote-view`, `stream-clocks` and `vendor-id`. `app-windows` can be changed at any time, and a running machine has it from its next start. The first two take effect at once if Windows is up on the display driver, as they do in the app, and `window-speed` and `dlss` at the next start. `remote-desktop` and `ssh` reach Windows at once if it's running, and `set` waits for that and says how it went. Otherwise they reach it at the next start, or at the install of a machine that hasn't been installed yet. Everything else in a machine's settings is still the app's, such as HDR, core pinning, the clipboard, USB devices and snapshots.
+These are the settings pages' own checks, and a running machine refuses what the page greys out, which is all of them except `screen`, `refresh`, `window-speed`, `dlss`, `remote-desktop`, `ssh`, `app-windows`, `allow-mirror`, `remote-view`, `stream-clocks` and `vendor-id`. `app-windows` and `allow-mirror` can be changed at any time, and a running machine has them from its next start. The first two take effect at once if Windows is up on the display driver, as they do in the app, and `window-speed` and `dlss` at the next start. `remote-desktop` and `ssh` reach Windows at once if it's running, and `set` waits for that and says how it went. Otherwise they reach it at the next start, or at the install of a machine that hasn't been installed yet. Everything else in a machine's settings is still the app's, such as HDR, core pinning, the clipboard, USB devices and snapshots.
 
 `auto-snapshot` can be changed at any time, and it counts from the next start. A machine that was never told is off, and `show` says which. A throwaway takes none, whatever it says, and `show` says so.
 

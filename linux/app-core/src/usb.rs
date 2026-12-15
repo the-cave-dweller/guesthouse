@@ -50,6 +50,24 @@ impl UsbDevice {
         access(self.node(context), Access::READ_OK | Access::WRITE_OK).is_ok()
     }
 
+    /// What a user who can't open it is told, above `access_command`, in the app and in `guesthouse-vm`.
+    pub fn cannot_open_text(&self) -> String {
+        format!(
+            "This user cannot open {}. Run this once in a terminal, then attach it again. It gives every \
+             device of this kind to your user alone, until the rule is taken out, which uninstall.sh offers.",
+            self.name
+        )
+    }
+
+    /// What attaching a device this PC is using takes from it, asked before it goes.
+    pub fn in_use_text(&self) -> String {
+        format!(
+            "This PC is using it: {}. It stops working here until it is detached or the VM stops. If it is \
+             a disk, unmount it first.",
+            self.roles.join(", ")
+        )
+    }
+
     /// The one step that needs root. The rule gives the device to this user alone, whoever else logs
     /// in at the PC.
     pub fn access_command(&self) -> String {

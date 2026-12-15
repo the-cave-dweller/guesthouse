@@ -18,7 +18,8 @@ pub struct DisplayArea {
     pub rate: Option<RateVm>,
     /// The rest of the Display card: HDR and the display driver.
     pub display_rows: Vec<DisplayRow>,
-    /// The Viewer card on the Display tab: the overlay, the bar, fullscreen, matching the window.
+    /// The Viewer card on the Display tab: the overlay, the bar, fullscreen, matching the window, a
+    /// mirror.
     pub viewer: Option<CardVm<DisplayRow>>,
     /// The GPU card on the Overview tab: the Windows card, Ubuntu's or a Linux guest's GPU and its AMD
     /// card, macOS's and Android's card.
@@ -134,6 +135,8 @@ pub enum DisplaySwitch {
     HideBar,
     Fullscreen,
     MatchWindow,
+    /// A mirror beside the screen, for a program of the user's that shows the guest's screen itself.
+    Mirror,
     /// Ubuntu's GPU, a preview.
     GpuPreview,
     /// The forwarded GPU of a plain machine with a Linux in it.

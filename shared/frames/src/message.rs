@@ -20,6 +20,8 @@ const CURSOR_MOVE: u16 = 8;
 const SYNC_WANTED: u16 = 9;
 const RING_SYNC: u16 = 10;
 const FRAME_SYNC: u16 = 11;
+const TIMING_WANTED: u16 = 12;
+const TIMING: u16 = 13;
 
 /// A pixel format and memory layout, as DRM names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +190,21 @@ pub struct FrameSync {
     pub release_point: u64,
 }
 
+/// Producer to viewer, only after [`Message::TimingWanted`], just before the [`Frame`] it's about: what
+/// the guest said of that picture. Only a frame from the guest's display driver has these, so a frame
+/// without one comes alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    pub generation: u32,
+    pub slot: u32,
+    /// When Windows wants the picture shown, in the guest's performance counter (its
+    /// `QueryPerformanceCounter`), whose rate the guest knows and this doesn't say.
+    pub present_time: u64,
+    /// Windows' own count of the pictures it presented. A picture that only repeats the last one, as
+    /// when only the cursor moved, has the same number.
+    pub windows_frame: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Hello(Hello),
@@ -205,6 +222,10 @@ pub enum Message {
     SyncWanted,
     RingSync(RingSync),
     FrameSync(FrameSync),
+    /// Viewer to producer: it wants each frame's [`Timing`]. A viewer that never sends this gets none,
+    /// so the version stays.
+    TimingWanted,
+    Timing(Timing),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,6 +414,8 @@ impl Message {
             Self::SyncWanted => SYNC_WANTED,
             Self::RingSync(_) => RING_SYNC,
             Self::FrameSync(_) => FRAME_SYNC,
+            Self::TimingWanted => TIMING_WANTED,
+            Self::Timing(_) => TIMING,
         }
     }
 
@@ -449,6 +472,13 @@ impl Message {
                 writer.u64(sync.acquire_point);
                 writer.u64(sync.release_point);
             }
+            Self::TimingWanted => {}
+            Self::Timing(timing) => {
+                writer.u32(timing.generation);
+                writer.u32(timing.slot);
+                writer.u64(timing.present_time);
+                writer.u32(timing.windows_frame);
+            }
         }
         writer.0
     }
@@ -492,6 +522,13 @@ impl Message {
                 acquire_point: reader.u64()?,
                 release_point: reader.u64()?,
             }),
+            TIMING_WANTED => Self::TimingWanted,
+            TIMING => Self::Timing(Timing {
+                generation: reader.u32()?,
+                slot: reader.u32()?,
+                present_time: reader.u64()?,
+                windows_frame: reader.u32()?,
+            }),
             kind => return Err(DecodeError::UnknownKind(kind)),
         };
         reader.finished()?;
@@ -509,7 +546,7 @@ mod tests {
         Descriptor { width: 1920, height: 1080, stride: 7680, offset: 0, format: XRGB, colour: Colour::SRGB }
     }
 
-    fn all() -> [Message; 12] {
+    fn all() -> [Message; 14] {
         [
             Message::Hello(Hello {
                 formats: vec![XRGB],
@@ -547,6 +584,8 @@ mod tests {
             Message::SyncWanted,
             Message::RingSync(RingSync { generation: 7 }),
             Message::FrameSync(FrameSync { generation: 7, slot: 2, acquire_point: 42, release_point: 43 }),
+            Message::TimingWanted,
+            Message::Timing(Timing { generation: 7, slot: 2, present_time: 1 << 40, windows_frame: 3 }),
         ]
     }
 

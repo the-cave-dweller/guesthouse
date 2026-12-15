@@ -518,6 +518,24 @@ fn allow_mcp_is_off_by_default_and_list_json_reports_it() {
 }
 
 #[test]
+fn allow_mirror_is_off_by_default_and_only_for_windows() {
+    let scratch = Scratch::new();
+    let context = scratch_context(&scratch);
+    make(&context, "win", "Win", Kind::Windows);
+    make(&context, "work", "Office PC", Kind::Plain);
+    assert!(said(&context, "show win").0.contains("allow-mirror off\n"));
+    assert_eq!(said(&context, "set win allow-mirror on"), ("allow-mirror is now on.\n".to_owned(), Ok(())));
+    assert!(load(&context, "win").unwrap().allow_mirror);
+    assert!(said(&context, "show win").0.contains("allow-mirror on\n"));
+    assert_eq!(refused(&context, "set win allow-mirror maybe"), "allow-mirror is on or off.");
+    assert_eq!(
+        refused(&context, "set work allow-mirror on"),
+        "allow-mirror is only for a Windows machine with GPU-PV."
+    );
+    assert!(!said(&context, "show work").0.contains("allow-mirror"));
+}
+
+#[test]
 fn a_profile_sets_cores_memory_and_pinning_for_this_pc() {
     let scratch = Scratch::new();
     let mut context = scratch_context(&scratch);

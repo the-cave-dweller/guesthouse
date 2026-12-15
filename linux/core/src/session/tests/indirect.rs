@@ -69,7 +69,7 @@ pub(super) fn ring(look: Look) -> Register {
     }
 }
 
-fn done(slot: Option<u32>) -> FrameDone {
+pub(super) fn done(slot: Option<u32>) -> FrameDone {
     FrameDone { name: NAME, slot, present_time: 5, windows_frame: 1, sdr_white_nits: 240, mastering: None }
 }
 
@@ -370,8 +370,8 @@ fn a_viewer_on_another_gpu_gets_each_frame_copied_into_memory_here() {
     assert!(session.memory().host_buffers.is_empty());
 }
 
-const TILES: RingTiling = RingTiling { modifier: 0x0300_0000_0060_6014, block: 4 };
-const TILE_VIEWER: ViewerFacts = ViewerFacts {
+pub(super) const TILES: RingTiling = RingTiling { modifier: 0x0300_0000_0060_6014, block: 4 };
+pub(super) const TILE_VIEWER: ViewerFacts = ViewerFacts {
     shows_hdr: false,
     refresh_millihertz: 60_000,
     peak_nits: 0,

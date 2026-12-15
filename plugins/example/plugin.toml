@@ -1,0 +1,30 @@
+# A plugin to start from. Its program on this PC writes each event of the machine to its log, and its
+# Windows service sends back whatever comes over a serial port of the plugin's own. docs/plugins.md says
+# what every key does.
+api = 1
+id = "example"
+name = "Example"
+description = "Logs the machine's events, and has a Windows service send a greeting back."
+version = "0.1.0"
+run = "bin/example"
+capabilities = ["events", "guest-port", "guest-install"]
+
+[[guest_port]]
+name = "echo"
+kind = "serial"
+
+[[setting]]
+key = "greeting"
+label = "Greeting"
+kind = "text"
+default = "Hello from this PC"
+
+[guest.windows]
+version = "0.1.0"
+# As SYSTEM, the account it runs as when the manifest names none: only SYSTEM and administrators can
+# open a plugin's serial port in the guest.
+service = "bin/example-echo.exe"
+
+# pack.sh builds the service and writes its SHA-256 here, in the copy it makes.
+[guest.windows.sha256]
+"bin/example-echo.exe" = "0000000000000000000000000000000000000000000000000000000000000000"

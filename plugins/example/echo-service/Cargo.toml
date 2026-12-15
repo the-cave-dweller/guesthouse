@@ -1,0 +1,21 @@
+[package]
+name = "guesthouse-example-echo"
+description = "The example plugin's Windows service, which sends back whatever comes over the plugin's serial port. It uses nothing of Guesthouse's own, as a plugin of anyone's wouldn't."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Built for Windows it is example-echo.exe, which plugins/example/pack.sh puts in the plugin's payload.
+# Elsewhere it builds only so its tests run.
+[[bin]]
+name = "example-echo"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_System_Services"]
+
+[lints]
+workspace = true

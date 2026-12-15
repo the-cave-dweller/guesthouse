@@ -1,6 +1,7 @@
 //! The words typed after `guesthouse-vm`, by hand like the other programs here.
 
 use super::{Problem, USAGE};
+use crate::vcpu_move::Target;
 use std::fmt;
 
 const NO_WAIT: &str = "--no-wait";
@@ -33,6 +34,7 @@ const DISK_FOLDER: &str = "--folder";
 const DELETE: &str = "--delete";
 const MINUTES: &str = "--minutes";
 const JSON: &str = "--json";
+const SHA256: &str = "--sha256";
 const START_MENU: &str = "--start-menu";
 
 /// What `new` was told. Whatever it wasn't told, the New Machine dialog's choice stands.
@@ -81,6 +83,27 @@ pub(super) enum DiskChange<'a> {
     Remove { path: &'a str, delete: bool },
 }
 
+/// `device` is an id as `usb list` shows it, or the device's vendor and product ids.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum UsbChange<'a> {
+    List { json: bool },
+    Attach { device: &'a str, yes: bool },
+    Detach { device: &'a str },
+}
+
+/// `plugins`: what is on this PC's shelf, and a plugin on a machine. `plugin` is a plugin's id. `yes`
+/// on Enable is the SHA-256 of the plugin's folder the user said yes to, which `--yes` goes with.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PluginsChange<'a> {
+    List { machine: Option<&'a str>, json: bool },
+    Install { folder: &'a str },
+    Enable { machine: &'a str, plugin: &'a str, yes: Option<&'a str> },
+    Disable { machine: &'a str, plugin: &'a str },
+    Set { machine: &'a str, plugin: &'a str, key: &'a str, value: &'a str },
+    Remove { plugin: &'a str, yes: bool },
+    Logs { machine: &'a str, plugin: &'a str },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command<'a> {
     Help,
@@ -93,8 +116,19 @@ pub(super) enum Command<'a> {
         machine: &'a str,
         seconds: Option<u64>,
     },
-    Status(&'a str),
-    Show(&'a str),
+    Status {
+        name: &'a str,
+        json: bool,
+    },
+    Show {
+        name: &'a str,
+        json: bool,
+    },
+    /// What the machine, or with none every machine, does from now on, a line each change.
+    Events {
+        name: Option<&'a str>,
+        json: bool,
+    },
     Start {
         name: &'a str,
         wait: bool,
@@ -124,6 +158,11 @@ pub(super) enum Command<'a> {
     Idle {
         name: &'a str,
         minutes: Option<&'a str>,
+    },
+    /// Moves a running machine's vCPUs.
+    Pin {
+        name: &'a str,
+        target: Target,
     },
     /// The cells of a running Windows guest's app windows. `json` is the helper's own layout, not lines.
     Windows {
@@ -161,6 +200,11 @@ pub(super) enum Command<'a> {
         name: &'a str,
         change: DiskChange<'a>,
     },
+    Usb {
+        name: &'a str,
+        change: UsbChange<'a>,
+    },
+    Plugins(PluginsChange<'a>),
     Setup {
         driver: Option<&'a str>,
         card: Option<&'a str>,
@@ -288,12 +332,28 @@ pub(super) fn parse(arguments: &[String]) -> std::result::Result<Command<'_>, Pr
                 ))),
             }
         }
-        "status" | "show" | "stop" | "off" | "log" | "command" | "refresh-clean" => {
+        "status" | "show" => {
+            let split = Split::new(command, rest, &[], &[JSON])?;
+            let (name, json) = (split.exactly(command, machine, 1)?[0], split.has(JSON));
+            Ok(if command == "status" {
+                Command::Status { name, json }
+            } else {
+                Command::Show { name, json }
+            })
+        }
+        "events" => {
+            let split = Split::new(command, rest, &[], &[JSON])?;
+            let name = match split.words.as_slice() {
+                [] => None,
+                [name] => Some(*name),
+                _ => return Err(mistake("events takes a machine, or none for every machine.")),
+            };
+            Ok(Command::Events { name, json: split.has(JSON) })
+        }
+        "stop" | "off" | "log" | "command" | "refresh-clean" => {
             let split = Split::new(command, rest, &[], &[])?;
             let name = split.exactly(command, machine, 1)?[0];
             Ok(match command {
-                "status" => Command::Status(name),
-                "show" => Command::Show(name),
                 "stop" => Command::Stop(name),
                 "off" => Command::Off(name),
                 "command" => Command::Standalone(name),
@@ -317,6 +377,18 @@ pub(super) fn parse(arguments: &[String]) -> std::result::Result<Command<'_>, Pr
         "idle" => {
             let split = Split::new(command, rest, &[MINUTES], &[])?;
             Ok(Command::Idle { name: split.exactly(command, machine, 1)?[0], minutes: split.value(MINUTES) })
+        }
+        "pin" => {
+            let split = Split::new(command, rest, &[], &[])?;
+            let [name, word] = split.exactly(command, "a machine and where its vCPUs go", 2)? else {
+                unreachable!("exactly two words")
+            };
+            let target = Target::parse(word).ok_or_else(|| {
+                mistake(format!(
+                    "pin moves vCPUs to vcache, other, all or CPUs such as 0-7,16-23, not {word}."
+                ))
+            })?;
+            Ok(Command::Pin { name, target })
         }
         "windows" => {
             let split = Split::new(command, rest, &[], &[JSON])?;
@@ -467,6 +539,8 @@ pub(super) fn parse(arguments: &[String]) -> std::result::Result<Command<'_>, Pr
             Ok(Command::Forward { name, change })
         }
         "disk" => parse_disk(rest),
+        "usb" => parse_usb(rest),
+        "plugins" => parse_plugins(rest),
         "setup" => {
             let split = Split::new(command, rest, &SETUP_OPTIONS, &[])?;
             split.exactly(command, "", 0)?;
@@ -496,6 +570,54 @@ fn parse_disk(rest: &[String]) -> std::result::Result<Command<'_>, Problem> {
             "disk needs a machine and list, add GIB [--folder PATH], attach PATH, grow PATH GIB, or remove PATH [--delete].",
         )),
     }
+}
+
+fn parse_usb(rest: &[String]) -> std::result::Result<Command<'_>, Problem> {
+    let split = Split::new("usb", rest, &[], &[JSON, YES])?;
+    let (json, yes) = (split.has(JSON), split.has(YES));
+    let (name, change) = match *split.words.as_slice() {
+        [name, "list"] if !yes => (name, UsbChange::List { json }),
+        [name, "attach", device] if !json => (name, UsbChange::Attach { device, yes }),
+        [name, "detach", device] if !json && !yes => (name, UsbChange::Detach { device }),
+        _ => {
+            return Err(mistake(
+                "usb needs a machine and list [--json], attach DEVICE [--yes], or detach DEVICE.",
+            ));
+        }
+    };
+    Ok(Command::Usb { name, change })
+}
+
+fn parse_plugins(rest: &[String]) -> std::result::Result<Command<'_>, Problem> {
+    let split = Split::new("plugins", rest, &[SHA256], &[JSON, YES])?;
+    let (json, yes, sha256) = (split.has(JSON), split.has(YES), split.value(SHA256));
+    if yes != sha256.is_some() && split.words.first() == Some(&"enable") {
+        return Err(mistake(
+            "plugins enable takes --yes with --sha256 HASH, the SHA-256 it said with what the plugin asks for.",
+        ));
+    }
+    if sha256.is_some() && split.words.first() != Some(&"enable") {
+        return Err(mistake("plugins has --sha256 only for enable."));
+    }
+    let change = match *split.words.as_slice() {
+        ["list"] if !yes => PluginsChange::List { machine: None, json },
+        ["list", machine] if !yes => PluginsChange::List { machine: Some(machine), json },
+        ["install", folder] if !json && !yes => PluginsChange::Install { folder },
+        ["enable", machine, plugin] if !json => PluginsChange::Enable { machine, plugin, yes: sha256 },
+        ["disable", machine, plugin] if !json && !yes => PluginsChange::Disable { machine, plugin },
+        ["set", machine, plugin, key, value] if !json && !yes => {
+            PluginsChange::Set { machine, plugin, key, value }
+        }
+        ["remove", plugin] if !json => PluginsChange::Remove { plugin, yes },
+        ["logs", machine, plugin] if !json && !yes => PluginsChange::Logs { machine, plugin },
+        _ => {
+            return Err(mistake(
+                "plugins needs list [MACHINE] [--json], install FOLDER, enable MACHINE PLUGIN [--yes --sha256 HASH], disable \
+                 MACHINE PLUGIN, set MACHINE PLUGIN KEY VALUE, remove PLUGIN [--yes], or logs MACHINE PLUGIN.",
+            ));
+        }
+    };
+    Ok(Command::Plugins(change))
 }
 
 #[test]

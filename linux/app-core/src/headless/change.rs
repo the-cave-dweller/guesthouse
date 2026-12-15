@@ -26,7 +26,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const MUST_BE_OFF: &str = "The VM must be off to change this.";
-const SETTINGS: [&str; 31] = [
+const SETTINGS: [&str; 32] = [
     "cores",
     "ram",
     PROFILE,
@@ -58,11 +58,13 @@ const SETTINGS: [&str; 31] = [
     "backing-files",
     crate::system_drive::SETTING,
     "allow-mcp",
+    MIRROR,
 ];
 use guesthouse_remote_view_core::stream_clocks::SETTING as STREAM_CLOCKS;
 const VIRTIO_NET: &str = "virtio-net";
 const START_SNAPSHOTS: &str = "start-snapshots";
 const PROFILE: &str = "profile";
+const MIRROR: &str = "allow-mirror";
 const VIRTIO_NET_IS_PLAIN: &str =
     "virtio-net is for a plain machine, whose guest has the driver. Windows has none built in.";
 const FIXED_NETWORK: &str = "An Ubuntu machine's network is fixed, with its SSH port forwarded.";
@@ -250,6 +252,16 @@ pub(super) fn set(
         }
         "allow-mcp" => {
             machine.allow_mcp = on_or_off(key, value)?;
+        }
+        MIRROR => {
+            only_for_windows(&machine, key)?;
+            machine.allow_mirror = on_or_off(key, value)?;
+            machine.save(context)?;
+            said(out, key, switch(machine.allow_mirror))?;
+            if status(context, &machine).state == State::Running {
+                writeln!(out, "A running machine serves a mirror, or stops, from its next start.")?;
+            }
+            return Ok(());
         }
         "remote-desktop" | "ssh" => {
             let service = if key == "ssh" { Service::Ssh } else { Service::RemoteDesktop };
@@ -439,8 +451,30 @@ pub(super) fn forward(
     }
 }
 
-fn line(out: &mut dyn Write, key: &str, value: &dyn Display) -> Result<()> {
-    Ok(writeln!(out, "{key:<9} {value}")?)
+/// What `show` says: a line for each setting, or with `--json` one object with the same keys and
+/// words, and the sentences after them in `notes`.
+struct Settings<'a> {
+    out: &'a mut dyn Write,
+    json: Option<serde_json::Map<String, serde_json::Value>>,
+    notes: Vec<serde_json::Value>,
+}
+
+fn line(out: &mut Settings, key: &str, value: &dyn Display) -> Result<()> {
+    match &mut out.json {
+        Some(object) => {
+            object.insert(key.to_owned(), value.to_string().into());
+            Ok(())
+        }
+        None => Ok(writeln!(out.out, "{key:<9} {value}")?),
+    }
+}
+
+fn note(out: &mut Settings, text: &dyn Display) -> Result<()> {
+    if out.json.is_some() {
+        out.notes.push(text.to_string().into());
+        return Ok(());
+    }
+    Ok(writeln!(out.out, "{text}")?)
 }
 
 fn switch(on: bool) -> &'static str {
@@ -473,7 +507,19 @@ fn vendor_text(context: &Context, machine: &Machine) -> String {
     format!("{:04x}:{:04x}, {whose}{restart}", shown.vendor, shown.device)
 }
 
-pub(super) fn show(context: &Context, machine: &Machine, out: &mut dyn Write) -> Result<()> {
+pub(super) fn show(context: &Context, machine: &Machine, json: bool, out: &mut dyn Write) -> Result<()> {
+    let mut shown = Settings { out, json: json.then(serde_json::Map::new), notes: Vec::new() };
+    show_in(context, machine, &mut shown)?;
+    let Settings { out, json, notes } = shown;
+    if let Some(mut object) = json {
+        object.insert("notes".to_owned(), notes.into());
+        let text = guesthouse_basics::json_text::compact(&serde_json::Value::Object(object));
+        writeln!(out, "{text}")?;
+    }
+    Ok(())
+}
+
+fn show_in(context: &Context, machine: &Machine, out: &mut Settings) -> Result<()> {
     line(out, "name", &machine.name)?;
     line(out, "id", &machine.id)?;
     line(out, "folder", &machine.folder(context).display())?;
@@ -522,6 +568,7 @@ pub(super) fn show(context: &Context, machine: &Machine, out: &mut dyn Write) ->
         }
         line(out, crate::app_windows::SETTING, &switch(crate::app_windows::is_on(context, machine)))?;
         line(out, crate::remote_view::SETTING, &switch(crate::remote_view::allowed(context, machine)))?;
+        line(out, MIRROR, &switch(machine.allow_mirror))?;
         let lean = switch(crate::lean::is_lean(context, machine));
         match crate::lean::state_text(context, machine) {
             Some(done) if lean == "on" => line(out, "lean", &format!("on. {done}"))?,
@@ -574,10 +621,10 @@ pub(super) fn show(context: &Context, machine: &Machine, out: &mut dyn Write) ->
         line(out, "recipe", &recipe)?;
     }
     if machine.installing {
-        writeln!(out, "Its install has not finished.")?;
+        note(out, &"Its install has not finished.")?;
     }
-    if let Some(note) = crate::token_change::refused_note(context, machine) {
-        writeln!(out, "{note}")?;
+    if let Some(refused) = crate::token_change::refused_note(context, machine) {
+        note(out, &refused)?;
     }
     Ok(())
 }

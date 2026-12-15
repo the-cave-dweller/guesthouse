@@ -31,8 +31,8 @@ pub use config::{Config, CopyOrder, MemoryLimits, video_budget};
 pub use fault_rate::{FAULT_WINDOW, MOST_FAULTS};
 pub use fences::{FENCE_AREA, FENCE_PAGE};
 pub use frames::{
-    CursorShape, Delivery, Frame, FrameCounts, FrameLight, FrameRing, FrameSink, NotTheViewers, Picture,
-    Slots, ViewerFacts,
+    CursorShape, Delivery, Frame, FrameCounts, FrameLight, FrameRing, FrameSink, FrameTiming, NotTheViewers,
+    Picture, Slots, ViewerFacts,
 };
 pub use gpu_addresses::{ALLOCATION_ALIGN, AddressUse, GPU_RANGES, GpuAddresses, LARGE_ALIGN, Window};
 pub use guest_ranges::{GUEST_RANGE_GRAIN, GuestRanges};

@@ -94,6 +94,8 @@ pub struct StandIn {
     pub memory_starts: HashMap<MemoryId, Vec<u8>>,
     /// Set to make every export fail.
     pub refuse_exports: bool,
+    /// Memory whose exports fail, as a card's may for some memory and not the rest.
+    pub refused_exports: HashSet<MemoryId>,
     /// What [`Backend::describe_allocation`] says of `cpu_in_video` for every allocation.
     pub cpu_in_video: bool,
     /// Memory adopted from host pages: its size, and the file's ranges when it came with its file.
@@ -122,6 +124,9 @@ pub struct StandIn {
     /// Copies into a viewer's slots finish at once, even with `slow_copies`.
     pub quick_slot_copies: bool,
     pub copy_done: bool,
+    /// Memory released while a copy the test let end with `copy_done` was still unseen by the
+    /// core: memory a real copy engine might still be writing.
+    pub freed_during_copy: usize,
     /// Takes copies before their frame is done, as a card that holds the copy until then does.
     pub copies_after_work: bool,
     /// The fences each copy taken that way was held behind.
@@ -230,6 +235,7 @@ impl StandIn {
             slot_copy_status: Status::SUCCESS,
             memory_starts: HashMap::new(),
             refuse_exports: false,
+            refused_exports: HashSet::new(),
             cpu_in_video: false,
             adopted: Vec::new(),
             adopted_for_every_space: Vec::new(),
@@ -243,6 +249,7 @@ impl StandIn {
             slow_copies: false,
             quick_slot_copies: false,
             copy_done: false,
+            freed_during_copy: 0,
             copies_after_work: false,
             copied_after: Vec::new(),
             work_per_submission: 1,
@@ -475,6 +482,7 @@ impl Backend for StandIn {
 
     fn release_memory(&mut self, memory: MemoryId) {
         assert!(self.live_memory.remove(&memory), "{memory:?} was freed twice or never made");
+        self.freed_during_copy += usize::from(self.copy_done);
     }
 
     fn new_video_memory_is_zero(&self) -> bool {
@@ -802,8 +810,8 @@ impl Backend for StandIn {
         self.ring_tiling
     }
 
-    fn export_memory(&mut self, _memory: MemoryId, _size: u64) -> Result<OwnedFd, BackendError> {
-        if self.refuse_exports {
+    fn export_memory(&mut self, memory: MemoryId, _size: u64) -> Result<OwnedFd, BackendError> {
+        if self.refuse_exports || self.refused_exports.contains(&memory) {
             return Err(BackendError::new("the stand-in was told to refuse"));
         }
         let file = File::open(EXPORTED_FILE).map_err(|error| BackendError::new(error.to_string()))?;
