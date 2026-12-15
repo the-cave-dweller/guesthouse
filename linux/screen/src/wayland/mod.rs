@@ -2,6 +2,7 @@
 //! `OwnSurface` direct scanout + `ash` Vulkan fallback/hybrid offload.
 
 mod actions;
+mod click_capture;
 pub mod clipboard;
 mod dispatch;
 mod frames;
@@ -178,6 +179,7 @@ pub struct WaylandScreen {
     pub rel_rem_y: f64,
     pub saw_axis_v120: bool,
     pub bar_button_down: bool,
+    click_capture: click_capture::ClickCapture,
     pub pending_app_request: Option<AppRequest>,
     pub socket_fd_token: Option<RegistrationToken>,
     pub release_ping: calloop::ping::Ping,
@@ -278,6 +280,7 @@ impl WaylandScreen {
             rel_rem_y: 0.0,
             saw_axis_v120: false,
             bar_button_down: false,
+            click_capture: Default::default(),
             pending_app_request: None,
             socket_fd_token: None,
             release_ping,

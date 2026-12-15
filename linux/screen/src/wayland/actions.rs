@@ -78,6 +78,17 @@ impl WaylandScreen {
             self.session.running = false;
             return;
         }
+        // Releasing an automatic lock on plugin exit must also work
+        // while the application is idle and no frames are arriving.
+        if self.click_capture.release_due(
+            &self.session.run_folder,
+            self.seat.cursor_hidden_by_guest,
+            self.session.focused,
+        ) {
+            let (next, step) = self.session.capture.dropped();
+            self.session.capture = next;
+            self.apply_capture(step, &self.qh.clone());
+        }
         self.sync_window_size_request();
         self.ensure_sources();
         if self.socket_fd_token.is_none()
@@ -213,6 +224,10 @@ impl WaylandScreen {
                 self.rel_rem_x = 0.0;
                 self.rel_rem_y = 0.0;
                 self.session.apply_capture_step(Step::Enter);
+                if self.click_capture.automatic {
+                    self.session.bar.show_toast(self.session.bar.hint.clone(), false, Instant::now());
+                    self.session.log("Automatic mouse capture granted by the compositor");
+                }
                 self.session.bar.bar.dismiss();
                 self.session.bar.hovered = None;
                 self.session.bar.menu_open = false;
@@ -221,6 +236,7 @@ impl WaylandScreen {
                 self.overlay_dirty = true;
             }
             Step::Leave { had_mouse } => {
+                self.click_capture.automatic = false;
                 self.rel_rem_x = 0.0;
                 self.rel_rem_y = 0.0;
                 self.seat.unlock_pointer();
@@ -237,6 +253,7 @@ impl WaylandScreen {
     pub(super) fn handle_shortcut(&mut self, sc: HostShortcut, qh: &QueueHandle<Self>) {
         match sc {
             HostShortcut::ToggleCapture => {
+                self.click_capture.manual();
                 let (next, step) = self.session.capture.toggled();
                 self.session.capture = next;
                 self.apply_capture(step, qh);
@@ -247,6 +264,7 @@ impl WaylandScreen {
                 self.overlay_dirty = true;
             }
             HostShortcut::ReleaseAndUnfullscreen => {
+                self.click_capture.manual();
                 let (next, step) = self.session.capture.dropped();
                 self.session.capture = next;
                 self.apply_capture(step, qh);

@@ -477,6 +477,7 @@ impl Dispatch<WlKeyboard, ()> for WaylandScreen {
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.session.focused = false;
+                state.click_capture = Default::default();
                 state.seat.repeat.clear();
                 state.session.release_all_input();
                 let (next, step) = state.session.capture.dropped();
@@ -624,6 +625,34 @@ impl Dispatch<WlPointer, ()> for WaylandScreen {
                         state.bar_button_down = true;
                         tl.resize(seat, serial, edge);
                         return;
+                    }
+                    // Never turn a focus click into an in-game action. Only
+                    // consume it if a lock was actually requested. The bar,
+                    // resize borders and letterboxing keep their normal input.
+                    let area = &state.placement;
+                    if !state.session.capture.asked()
+                        && state.session.bar.has_picture
+                        && !state.session.pointer_held
+                        && state.session.buttons_down.is_empty()
+                        && x >= area.x
+                        && x < area.x + area.width as f32
+                        && y >= area.y
+                        && y < area.y + area.height as f32
+                        && state.session.guest_input.as_ref().is_some_and(|g| g.alive())
+                        && state.click_capture.can_request(
+                            &state.session.run_folder,
+                            state.seat.cursor_hidden_by_guest,
+                            state.session.focused,
+                        )
+                    {
+                        let (next, step) = state.session.capture.toggled();
+                        state.session.capture = next;
+                        state.apply_capture(step, qh);
+                        if state.session.capture.asked() {
+                            state.click_capture.automatic = true;
+                            state.bar_button_down = true;
+                            return;
+                        }
                     }
                 }
 
