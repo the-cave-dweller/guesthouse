@@ -403,3 +403,15 @@ but Python's own library, which prints each event and sends its greeting setting
 and a Windows service in Rust that sends back whatever comes over it. `pack.sh` builds the service and
 makes the folder you add, with its SHA-256 in the manifest. Its [README](../plugins/example/README.md)
 says how to try it, and its tests run the program against a stand-in Guesthouse.
+
+## Optional Linux plugin controls
+
+The fork supports two additional per-machine rows, both with a boolean value and
+`default = false`. Hosts unaware of these kinds reject the manifest.
+
+- `kind = "button"` offers Open while the companion is connected. Each press flips
+  the stored bit. Treat hello as the initial state and react to changes only.
+  Concurrent edits can be coalesced. Use it for a picker or another user interface.
+- `kind = "usb"` expands the host's manual USB controls. The user operates them
+  directly, including any permission prompts. The companion learns only the
+  expanded state. It receives no device control capability or inventory from this row.

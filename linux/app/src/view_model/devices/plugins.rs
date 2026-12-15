@@ -83,7 +83,25 @@ fn setting_row(
     };
     let value = fact.on.settings.get(&setting.key).unwrap_or(&setting.default);
     match (setting.kind, value) {
-        (SettingKind::Toggle, value) => DevicesRow::Switch(SwitchVm {
+        (SettingKind::Button, _) => {
+            let ready = fact.run.as_ref().is_some_and(|run| run.connected)
+                && fact.on.waits.is_none()
+                && fact.on.unfit.is_none();
+            DevicesRow::Note(NoteVm {
+                id: format!("plugin-button-{}-{n}", fact.on.entry.manifest.id),
+                title,
+                subtitle: if ready { subtitle } else { "Available while the plugin is connected".to_owned() },
+                info: String::new(),
+                block: None,
+                buttons: vec![button(
+                    "Open",
+                    DevicesAction::Toggle(DevicesSwitch::PluginSetting(n)),
+                    free && ready,
+                    false,
+                )],
+            })
+        }
+        (SettingKind::Toggle | SettingKind::Usb, value) => DevicesRow::Switch(SwitchVm {
             key: DevicesSwitch::PluginSetting(n),
             title,
             subtitle,
@@ -158,7 +176,12 @@ fn question(machine: &Machine, asked: &Asked) -> Option<QuestionVm> {
 }
 
 /// The card, once what is on the shelf has been read for this machine.
-pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> Option<CardVm<DevicesRow>> {
+pub fn card(
+    machine: &Machine,
+    state: &PluginsState,
+    asked: Option<&Asked>,
+    usb: Option<&CardVm<DevicesRow>>,
+) -> Option<CardVm<DevicesRow>> {
     // The host discovers plugins on demand. Keep the tab reachable on the
     // first visit, before the first read for this machine has finished.
     let Some(facts) = state.facts.as_ref().filter(|facts| facts.machine == machine.id) else {
@@ -201,12 +224,44 @@ pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> O
         }));
     }
     rows.extend(asked.and_then(|asked| question(machine, asked)).map(DevicesRow::Question));
+    // One live host picker even when several plugins offer it. No USB names or
+    // actions are sent over the plugin link.
+    let mut picker = usb;
+    let mut confirmation = None;
     let mut n: u16 = 0;
     // In the order of `setting_rows`, which finds a row again by its index.
     for fact in &facts.plugins {
         rows.push(DevicesRow::Note(row(fact, free)));
         for setting in fact.on.entry.manifest.settings.iter().filter(|_| fact.on.enabled) {
             rows.push(setting_row(machine, fact, setting, n, state, free));
+            if crate::actions::devices::plugins::usb_expanded(fact, setting)
+                && let Some(card) = picker.take()
+            {
+                rows.push(DevicesRow::Note(NoteVm {
+                    id: "plugin-usb-controls".to_owned(),
+                    title: card.title.clone(),
+                    subtitle: card.note.clone(),
+                    info:
+                        "These controls belong to Guesthouse. The plugin cannot attach a device through them."
+                            .to_owned(),
+                    block: None,
+                    buttons: vec![button("Refresh", DevicesAction::LookAtUsb, free, false)],
+                }));
+                for row in &card.rows {
+                    match row {
+                        DevicesRow::Note(note) => {
+                            let mut device = note.clone();
+                            device.id.insert_str(0, "plugin-");
+                            for button in &mut device.buttons {
+                                button.enabled &= free;
+                            }
+                            rows.push(DevicesRow::Note(device));
+                        }
+                        DevicesRow::Question(question) => confirmation = Some(question.clone()),
+                        _ => {}
+                    }
+                }
+            }
             n += 1;
         }
     }
@@ -221,6 +276,7 @@ pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> O
             buttons: Vec::new(),
         }));
     }
+    rows.extend(confirmation.map(DevicesRow::Question));
     Some(CardVm { title: "Plugins".to_owned(), note: NOTE.to_owned(), rows })
 }
 

@@ -20,6 +20,10 @@ const CHOICES_FEWEST: usize = 2;
 #[serde(rename_all = "lowercase")]
 pub enum SettingKind {
     Toggle,
+    /// An explicit user click, delivered as a change from the previous boolean.
+    Button,
+    /// Expand the host's own USB controls without granting the plugin device access.
+    Usb,
     Choice,
     Number,
     Text,
@@ -73,7 +77,7 @@ impl Setting {
     /// not be, and then the row's default is used.
     pub fn fits(&self, value: &SettingValue) -> bool {
         match (self.kind, value) {
-            (SettingKind::Toggle, SettingValue::Toggle(_)) => true,
+            (SettingKind::Toggle | SettingKind::Button | SettingKind::Usb, SettingValue::Toggle(_)) => true,
             (SettingKind::Choice, SettingValue::Text(text)) => self.choices.contains(text),
             (SettingKind::Number, SettingValue::Number(number)) => {
                 self.min.is_none_or(|min| *number >= min) && self.max.is_none_or(|max| *number <= max)
@@ -89,7 +93,7 @@ impl Setting {
     /// won't do.
     pub fn value_from_text(&self, text: &str) -> Result<SettingValue> {
         let value = match self.kind {
-            SettingKind::Toggle => match text {
+            SettingKind::Toggle | SettingKind::Button | SettingKind::Usb => match text {
                 "on" | "true" => SettingValue::Toggle(true),
                 "off" | "false" => SettingValue::Toggle(false),
                 _ => return Err(Failure(format!("{} is on or off.", self.key))),
@@ -133,6 +137,11 @@ impl Setting {
             )));
         }
         plain_line(&format!("label of {key}"), &self.label, NAME_LONGEST)?;
+        if matches!(self.kind, SettingKind::Button | SettingKind::Usb)
+            && (self.scope != Scope::Machine || self.default != SettingValue::Toggle(false))
+        {
+            return Err(Failure(format!("{key} must be per machine with default = false.")));
+        }
         let only = |present: bool, field: &str, kind: &str| {
             if present {
                 return Err(Failure(format!("{key} has {field}, which only a {kind} setting has.")));
@@ -170,7 +179,7 @@ impl Setting {
         }
         if !self.fits(&self.default) {
             let kind = match self.kind {
-                SettingKind::Toggle => "true or false".to_owned(),
+                SettingKind::Toggle | SettingKind::Button | SettingKind::Usb => "true or false".to_owned(),
                 SettingKind::Choice => format!("one of its choices, {}", self.choices.join(", ")),
                 SettingKind::Number => self.range(),
                 SettingKind::Text => {

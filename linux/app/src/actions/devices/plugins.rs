@@ -104,6 +104,14 @@ pub fn tick(app: &mut App) {
     let state = &mut app.areas.devices.plugins;
     state.ticks += 1;
     if state.asked_for.as_ref() != Some(&id) || state.ticks >= READ_AGAIN_TICKS {
+        let expanded = state
+            .facts
+            .as_ref()
+            .filter(|facts| facts.machine == id)
+            .is_some_and(|facts| setting_rows(facts).any(|(fact, setting)| usb_expanded(fact, setting)));
+        if expanded && app.areas.devices.question.is_none() {
+            super::usb::read(app);
+        }
         read(app);
     }
 }
@@ -328,9 +336,18 @@ fn current_value<'a>(app: &'a App, machine: &Machine, plugin: &str, key: &str) -
     fact(app, machine, plugin)?.on.settings.get(key)
 }
 
+pub fn usb_expanded(fact: &PluginFact, setting: &Setting) -> bool {
+    setting.kind == SettingKind::Usb
+        && fact.on.enabled
+        && fact.on.unfit.is_none()
+        && fact.on.waits.is_none()
+        && fact.on.settings.get(&setting.key) == Some(&SettingValue::Toggle(true))
+}
+
 /// A toggle row flipped.
 pub fn toggle_setting(app: &mut App, machine: &Machine, n: u16) {
-    let Some((plugin, setting)) = setting_at(app, machine, n).filter(|(_, s)| s.kind == SettingKind::Toggle)
+    let Some((plugin, setting)) = setting_at(app, machine, n)
+        .filter(|(_, s)| matches!(s.kind, SettingKind::Toggle | SettingKind::Button | SettingKind::Usb))
     else {
         return;
     };

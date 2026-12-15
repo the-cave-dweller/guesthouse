@@ -67,7 +67,7 @@ pub fn fill(app: &App, entry: &Entry, area: &mut DevicesArea) {
     area.machine = facts.map(|facts| remove(machine, status, facts, asked, state.removing.is_some()));
     area.apps = (machine.kind == Kind::Windows).then(|| apps::apps(machine, &state.apps));
     area.usb = Some(usb(machine, status, state.usb.facts.as_ref(), asked));
-    area.plugins = plugins::card(machine, &state.plugins, asked);
+    area.plugins = plugins::card(machine, &state.plugins, asked, area.usb.as_ref());
     area.security = Some(CardVm {
         title: "Security".to_owned(),
         note: String::new(),

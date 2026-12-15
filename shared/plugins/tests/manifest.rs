@@ -280,3 +280,18 @@ fn driver_file_warning_is_bounded_and_distinct_from_installer_permissions() {
     assert!(review.contains("publisher and signature"));
     assert!(!review.contains("Windows installers"));
 }
+
+#[test]
+fn manual_rows_are_local_to_the_machine_and_do_not_request_usb_access() {
+    for kind in ["button", "usb"] {
+        let body =
+            format!("{HEAD}[[setting]]\nkey = 'open'\nlabel = 'Open'\nkind = '{kind}'\ndefault = false\n");
+        let item = Manifest::parse(&body).unwrap();
+        assert!(item.capabilities().is_empty());
+        let row = item.setting("open").unwrap();
+        assert_eq!(row.value_from_text("on").unwrap(), SettingValue::Toggle(true));
+        assert!(row.value_from_text("yes").is_err());
+        assert!(Manifest::parse(&body.replace("false", "true")).is_err());
+        assert!(Manifest::parse(&(body + "scope = 'app'\n")).is_err());
+    }
+}
