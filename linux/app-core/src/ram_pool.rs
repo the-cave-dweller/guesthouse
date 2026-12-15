@@ -17,6 +17,12 @@ struct Claim {
     until: u64,
     target: u32,
     pending: u32,
+    // Acknowledged pages can still be holes in the shared RAM
+    // file. Linux counts them as available until Windows writes to them.
+    #[serde(default)]
+    untouched: u32,
+    #[serde(default)]
+    accounted_until: u64,
     waiting_until: u64,
 }
 
@@ -76,6 +82,9 @@ impl Pool {
             if (1..=90).contains(&peer.until.saturating_sub(now)) {
                 spare = spare.saturating_sub(peer.pending);
             }
+            if (1..=25).contains(&peer.accounted_until.saturating_sub(now)) {
+                spare = spare.saturating_sub(peer.untouched);
+            }
             if (1..=25).contains(&peer.waiting_until.saturating_sub(now)) {
                 waiting += 1;
             }
@@ -96,6 +105,18 @@ impl Pool {
         self.file.rewind()?;
         self.file.write_all(&bytes)?;
         self.file.set_len(bytes.len() as u64)
+    }
+
+    // Refresh even when there is no pending command. Otherwise two
+    // identical MemAvailable samples could fund the same pages twice.
+    pub fn account(mut self, untouched: u32) -> Self {
+        let mine = &mut self.claims[self.index];
+        // Regular telemetry must not extend the deadline of a failed
+        // command. Only a new claim can renew the pending grant.
+        mine.untouched = untouched;
+        mine.accounted_until = self.now + 25;
+        self.spare = self.spare.saturating_sub(untouched);
+        self
     }
 
     pub fn report(mut self, actual: u32, waiting: bool) -> io::Result<()> {
@@ -129,6 +150,41 @@ mod tests {
     use crate::testing::{Scratch, scratch_context};
 
     #[test]
+    fn a_sparse_extension_reduces_room_until_backed_or_returned() {
+        let scratch = Scratch::new();
+        let mut context = scratch_context(&scratch);
+        std::fs::create_dir_all(&context.paths.runtime).unwrap();
+        context.meminfo = scratch.write("host", "MemTotal: 20971520 kB\nMemAvailable: 9437184 kB\n");
+        let open = |i| Pool::open(&context, slots::number(i)).unwrap();
+        assert_eq!(open(0).room(), 4096);
+        open(0).account(2048).claim(10240, 11264).unwrap();
+        assert_eq!(open(1).room(), 1024);
+        open(0).account(3072).report(11264, false).unwrap();
+        assert_eq!(open(1).room(), 1024);
+        assert!(open(0).account(3072).claim(11264, 13312).is_err());
+        scratch.write("host", "MemTotal: 20971520 kB\nMemAvailable: 7340032 kB\n");
+        open(0).account(1024).report(11264, false).unwrap();
+        assert_eq!(open(1).room(), 1024);
+        open(0).account(0).report(10240, false).unwrap();
+        assert_eq!(open(1).room(), 2048);
+    }
+
+    #[test]
+    fn refreshing_sparse_memory_does_not_renew_a_failed_grant() {
+        let scratch = Scratch::new();
+        let mut context = scratch_context(&scratch);
+        std::fs::create_dir_all(&context.paths.runtime).unwrap();
+        context.meminfo = scratch.write("host", "MemTotal: 16777216 kB\nMemAvailable: 6291456 kB\n");
+        let open = |i| Pool::open(&context, slots::number(i)).unwrap();
+        open(0).account(512).claim(6144, 7168).unwrap();
+        assert_eq!(open(1).room(), 512);
+        let mut expired = open(0);
+        expired.claims[0].until = expired.now - 1;
+        expired.account(512).report(6144, false).unwrap();
+        assert_eq!(open(1).room(), 1536);
+    }
+
+    #[test]
     fn parallel_windows_share_only_live_surplus() {
         let scratch = Scratch::new();
         let mut context = scratch_context(&scratch);
@@ -153,7 +209,14 @@ mod tests {
         assert_eq!(open(2).room(), 2048);
         // A VM that vanishes cannot reserve a share forever.
         let mut old = open(0);
-        old.claims[0] = Claim { until: old.now - 1, target: 8192, pending: 2048, waiting_until: old.now - 1 };
+        old.claims[0] = Claim {
+            until: old.now - 1,
+            target: 8192,
+            pending: 2048,
+            waiting_until: old.now - 1,
+            untouched: 512,
+            accounted_until: old.now - 1,
+        };
         old.save().unwrap();
         assert_eq!(open(1).room(), 2048);
         scratch.write("host", "MemTotal: 16777216 kB\nMemAvailable: 3670016 kB\n");

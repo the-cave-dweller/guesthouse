@@ -299,8 +299,11 @@ the acknowledged memory before accepting an increase.
 `memory-status` returns a `memory` object. Memory sizes use MiB.
 `initial` records the boot size. If `growth_limited` is true, an unconfirmed
 extension has been withdrawn and `maximum` reflects the confirmed limit.
-`growth_room` accounts for pending requests from other slots, and
-`waiting_guests` counts peers that recently needed memory. `paging` vetoes
+`growth_room` deducts pending grants to other slots and accepted pages
+that still have no backing in the guests' RAM files. A slot can return
+and later borrow part of its boot size, so this check also covers the
+original range. Reports renew this accounting separately from each pending
+grant. `waiting_guests` counts peers that recently needed memory. `paging` vetoes
 reclamation during Windows paging or commit pressure.
 When the guest driver reports a positive commit charge, `committed` gives
 that charge in MiB. A launch may increase commit before the application

@@ -825,7 +825,16 @@ default = "Automatic"
         };
         let plan = |ctx: &Context| VmPlan::new(ctx, &machine, Boot::Gpu, slots::first(), 0);
         set(&context, "dynamic_memory", "on");
-        for (total, free, boot, maximum) in [(16, 12, 8, 16), (16, 10, 6, 16), (96, 80, 16, 48)] {
+        for (total, free, boot, maximum) in [
+            (16, 12, 8, 16),
+            (16, 10, 6, 16),
+            (20, 16, 10, 20),
+            (24, 20, 12, 24),
+            (32, 26, 16, 32),
+            (48, 38, 16, 48),
+            (64, 48, 16, 48),
+            (96, 80, 16, 48),
+        ] {
             context.meminfo = scratch
                 .write("host", format!("MemTotal: {} kB\nMemAvailable: {} kB\n", total << 20, free << 20));
             let next = plan(&context);
@@ -834,6 +843,22 @@ default = "Automatic"
             assert_eq!((layout.initial, layout.ceiling), (boot, maximum));
             assert_eq!(next.ram, format!("{boot}G"));
         }
+        set(&context, "memory_ceiling", "Host budget");
+        for total_mib in [15872u64, 20140, 24576, 31923, 47120, 63994, 96057] {
+            context.meminfo = scratch.write(
+                "host",
+                format!(
+                    "MemTotal: {} kB\nMemAvailable: {} kB\n",
+                    total_mib * 1024,
+                    (total_mib - 3584) * 1024
+                ),
+            );
+            let layout = plan(&context).dynamic_memory.unwrap();
+            assert_eq!(u64::from(layout.ceiling), total_mib.div_ceil(1024));
+            assert!(layout.initial <= crate::host::demand_budget(&context, &machine));
+            assert!(layout.initial <= 16 && layout.initial < layout.ceiling);
+        }
+        set(&context, "memory_ceiling", "Automatic");
         // An enabled setting cannot attach the loan device during setup.
         // A setup boot and an incomplete machine each have their own guard.
         let setup = Boot::Install { iso: "setup.iso".into(), answer: "answer.img".into() };

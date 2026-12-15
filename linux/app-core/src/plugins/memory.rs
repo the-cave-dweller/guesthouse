@@ -8,6 +8,7 @@ use crate::process_stat::Seen;
 use crate::ram_pool::Pool;
 use guesthouse_plugins_core::link::MemoryStatus;
 use serde_json::json;
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 const MIB: u64 = 1 << 20;
@@ -191,6 +192,14 @@ fn allowed(s: MemoryStatus, target: u32) -> bool {
     change <= limit && s.available >= reserve(s) + buffer + change
 }
 
+// Count the whole logical grant. After a shrink and refill, holes can
+// also exist below the original boot size. Never count the PCI gap. Round
+// the backed portion down so a partial MiB cannot fund an extra loan.
+fn unbacked_mib(actual: u32, blocks: u64) -> u32 {
+    let backed = u32::try_from(blocks / (MIB / 512)).unwrap_or(0);
+    actual.saturating_sub(backed)
+}
+
 impl Host<'_> {
     fn memory_enabled(&self, id: &str) -> bool {
         self.plugins.get(id).is_some_and(|p| p.link.is_some() && p.run.dynamic_memory())
@@ -241,6 +250,27 @@ impl Host<'_> {
         Ok(self.memory.maximum)
     }
 
+    // Read only the block count of the sealed RAM file handed to this
+    // QEMU instance. Its length includes a PCI hole and unused capacity.
+    // If procfs is restricted, conservatively count the entire extension.
+    fn untouched(&self, actual: u32) -> u32 {
+        use guesthouse_daemon::handover::Part;
+        let extra = actual.saturating_sub(self.memory.initial);
+        let Some((_, qemu)) = self.seen else { return extra };
+        let part = Part::Ram;
+        let path =
+            self.context.processes.join(qemu.pid.to_string()).join("fd").join(part.descriptor().to_string());
+        let expected = std::path::PathBuf::from(part.shown_as(self.context.slot));
+        if std::fs::read_link(&path).ok() != Some(expected) {
+            return extra;
+        }
+        let Ok(info) = path.metadata() else { return extra };
+        if !info.is_file() || Seen::now(self.context, qemu.pid) != Some(qemu) {
+            return extra;
+        }
+        unbacked_mib(actual, info.blocks())
+    }
+
     fn read_memory(&mut self) -> Result<MemoryStatus, String> {
         let maximum = self.boot_maximum()?;
         let read = |name| self.context.ask_monitor(None, &Command::bare(name)).ok_or(UNAVAILABLE);
@@ -273,8 +303,9 @@ impl Host<'_> {
             || available
                 < reserve_for(baseline, actual, incremental) + (baseline.min(actual) / 16).min(1024))
             && actual < maximum;
-        let pool =
-            Pool::open(self.context, self.context.slot).map_err(|_| "Waiting for the shared RAM budget.")?;
+        let pool = Pool::open(self.context, self.context.slot)
+            .map_err(|_| "Waiting for the shared RAM budget.")?
+            .account(self.untouched(actual));
         let growth_room = pool.room();
         let waiting_guests = pool.waiting;
         pool.report(actual, waiting).map_err(|_| "Could not update the shared RAM budget.")?;
@@ -366,7 +397,7 @@ impl Host<'_> {
         // memory-status, especially while the guest agent was answering.
         if mib > actual {
             Pool::open(self.context, self.context.slot)
-                .and_then(|pool| pool.claim(actual, mib))
+                .and_then(|pool| pool.account(self.untouched(actual)).claim(actual, mib))
                 .map_err(|_| "Waiting for Linux or another Windows guest to return RAM.")?;
         }
         self.send_target(mib)
@@ -523,6 +554,15 @@ impl Host<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refill_can_be_sparse_even_below_the_startup_size() {
+        let blocks = MIB / 512;
+        assert_eq!(unbacked_mib(8192, 6144 * blocks), 2048);
+        assert_eq!(unbacked_mib(6144, 5120 * blocks + 1), 1024);
+        assert_eq!(unbacked_mib(16384, 8192 * blocks), 8192);
+        assert_eq!(unbacked_mib(4096, 5120 * blocks), 0);
+    }
     #[test]
     fn limits_and_fast_return() {
         let s = MemoryStatus {
