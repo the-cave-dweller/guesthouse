@@ -8,6 +8,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 
@@ -63,6 +64,39 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
         return None,"The optional viewer could not start. Keep the usual viewer."
 
 
+class CaptureLease:
+    """Allow click capture only for this slot and this sign-in.
+
+    Keep the file empty. An unlocked file after a crash grants nothing.
+    Never change the desktop's global pointer or shortcut preferences.
+    """
+    def __init__(self):
+        notes = Path(os.environ["GUESTHOUSE_PLUGIN_SOCKET"]).parent.parent
+        self.path = (notes.with_name(notes.name.removesuffix("-notes")) / "capture-hidden-cursor.lock"
+                     if notes.name.endswith("-notes") else None)
+        self.fd = None
+
+    def update(self, requested):
+        if not requested:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd = None
+            return
+        if self.fd is not None or self.path is None:
+            return
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size):
+                raise OSError("Invalid capture marker")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.fd = fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+
 def screen_owner():
     """Observe Guesthouse's existing viewer markers. The viewer checks its own lock again."""
     notes = Path(os.environ["GUESTHOUSE_PLUGIN_SOCKET"]).parent.parent
@@ -107,6 +141,8 @@ def serve(link):
             "events" not in h.get("granted",[])):
         status("warn","This viewer requires the Windows machine's session events.")
         return
+    capture = CaptureLease()
+    game_cursor = h["settings"].get("game_cursor") is True
     mode=safe_mode(h["settings"])
     desktop=desktop_mode(h["settings"])
     border=h["settings"].get("task_border") is True
@@ -134,6 +170,9 @@ def serve(link):
         ready=signed_in=attempted=False
         waiting=None
 
+    # A normal exit can be the user closing the viewer. Retry only a failed
+    # optional viewer, once, with the installed one. Check screen ownership
+    # before starting either so sign-in events cannot open a second viewer.
     def follow():
         nonlocal child,ready,attempted,waiting,native
         if not signed_in:
@@ -172,8 +211,14 @@ def serve(link):
 
     try:
         while True:
+            owner = screen_owner() if signed_in else None
+            try:
+                capture.update(game_cursor and owner == "screen")
+            except OSError:
+                game_cursor = False
+                status("warn", "Cannot enable mouse capture. Check the session directory.")
             if integration:
-                integration.tick(signed_in,status)
+                integration.tick(signed_in,status, owner == "windows")
             if not select.select([link],[],[],0.20 if waiting or integration and integration.enabled else 0.5)[0]:
                 follow()
                 continue
@@ -182,6 +227,7 @@ def serve(link):
             if tag=="revoked" or (tag=="answer" and not msg.get("ok")):
                 return
             if tag=="settings":
+                game_cursor = msg["settings"].get("game_cursor") is True
                 mode=safe_mode(msg["settings"])
                 desktop=desktop_mode(msg["settings"])
                 border=msg["settings"].get("task_border") is True
@@ -204,6 +250,7 @@ def serve(link):
                 signed_in=True
                 follow()
     finally:
+        capture.update(False)
         try:
             if integration:
                 integration.close(reason)

@@ -36,6 +36,8 @@ def inspect_script(identifier, destination, nonce):
 
 def selected_app(cells, desktop, caption):
     from monitor import applications
+    # All guest windows share one Linux viewer PID. A caption can also
+    # match several guest processes, in which case there is no safe choice.
     pids = {c["pid"] for c in cells if c.get("popup") is False and c.get("desktop") == desktop
             and c.get("title") == caption}
     if len(pids) != 1:
@@ -68,6 +70,8 @@ def end_selected(machine, kwin, uid, pid, kind, desktop, caption):
     if pid <= 1 or pid in (os.getpid(), os.getppid()):
         raise ValueError("Not an application")
     proc = Path("/proc") / str(pid)
+    # Bind to the selected Linux process before asking KWin for a fresh
+    # snapshot. A reused numeric PID must never receive the pending action.
     fd = os.pidfd_open(pid)
     try:
         exe = Path(os.readlink(proc / "exe").removesuffix(" (deleted)"))

@@ -52,6 +52,36 @@ exec /usr/bin/sleep 20''')
                   granted=["events"])
         return self.read()["t"]
 
+    def test_screen_capture_follows_the_toggle_and_session(self):
+        self.assertEqual(self.link(True), "subscribe")
+        path = self.base / "run/capture-hidden-cursor.lock"
+        with (self.base / "run/screen-viewer.lock").open("wb") as viewer:
+            fcntl.flock(viewer, fcntl.LOCK_EX)
+            self.send("event", kind="signed-in")
+            self.assertIn("Show Screen", self.read()["text"])
+            self.assertFalse(path.exists())
+            for enabled in (True, False, True):
+                self.send("settings", settings={"fit":"equivalent", "game_cursor":enabled})
+                self.assertEqual(self.read()["level"], "ok")
+                for _ in range(60):
+                    if path.exists():
+                        with path.open("rb") as lease:
+                            try:
+                                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                                locked = False
+                            except BlockingIOError:
+                                locked = True
+                            if locked == enabled:
+                                break
+                    time.sleep(0.01)
+                else:
+                    self.fail("capture lease did not follow the setting")
+            self.send("revoked")
+            self.assertEqual(self.child.wait(2), 0)
+            with path.open("rb") as lease:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self.assertFalse(self.output.exists())
+
     def test_off_leaves_machine_alone(self):
         self.assertEqual(self.link(False),"subscribe")
         self.send("event",kind="signed-in")

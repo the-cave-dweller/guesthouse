@@ -4,6 +4,8 @@ $dwm = 'Software\Microsoft\Windows\DWM'
 $accent = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Accent'
 $backup = 'Software\Guesthouse\Plasma\OriginalColors'
 $cu = [Microsoft.Win32.Registry]::CurrentUser
+# Requests can overlap across sign-ins. Serialize the backup and restore
+# so the previous accent cannot become the new saved original.
 $lock = New-Object Threading.Mutex($false, 'Local\GuesthousePlasmaTheme')
 if (!$lock.WaitOne(8000)) { return }
 try {

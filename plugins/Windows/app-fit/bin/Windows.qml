@@ -33,6 +33,8 @@ Faces.SensorFace {
                 root.rows = next
         })
     }
+    // Send the snapshot tag back unchanged. The monitor validates it
+    // against the current windows after the confirmation dialog closes.
     function request(tag, action) {
         send("Request", [tag, action], function(reply) { root.refresh() })
     }

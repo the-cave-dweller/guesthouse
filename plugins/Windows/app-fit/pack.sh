@@ -23,7 +23,7 @@ git -C "$root" archive HEAD | tar -x -C "$temp/source"
     install -Dm755 "$CARGO_TARGET_DIR/release/examples/plasma_files" "$temp/app-fit/bin/plasma_files"
     install -Dm755 "$CARGO_TARGET_DIR/release/guesthouse-screen" "$temp/app-fit/bin/guesthouse-screen"
 )
-install -m644 "$here/bin/"{plasma.py,monitor.py,selection.py,Windows.qml} "$temp/app-fit/bin/"
+install -m644 "$here/bin/"{plasma.py,panel.py,monitor.py,selection.py,Windows.qml} "$temp/app-fit/bin/"
 install -m755 "$here/bin/host" "$temp/app-fit/bin/"
 install -m644 "$here/plugin.toml" "$here/LICENSE" "$temp/app-fit/"
 mkdir -p "$out"

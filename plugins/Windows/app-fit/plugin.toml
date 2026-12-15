@@ -2,7 +2,7 @@ api = 1
 id = "app-fit"
 name = "Plasma Desktop Integration for Windows"
 description = "Wayland app windows, optional color and cursor sharing, Dolphin actions and folder links. Uses the signed-in Windows account. Requires App Windows."
-version = "0.1.16"
+version = "0.1.18"
 run = "bin/host"
 capabilities = ["events"]
 
@@ -60,4 +60,16 @@ default = false
 key = "close_selected"
 kind = "toggle"
 label = "Ctrl+Meta+Esc ends the selected app"
+default = false
+
+[[setting]]
+key = "dynamic_pins"
+kind = "toggle"
+label = "Show pinned apps only while signed in"
+default = false
+
+[[setting]]
+key = "game_cursor"
+kind = "toggle"
+label = "Capture hidden cursor on click (Wayland)"
 default = false

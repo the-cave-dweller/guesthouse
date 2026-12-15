@@ -10,6 +10,8 @@ if ($data.drop -match '^plasma[0-9a-f]{32}$') {
     $file = Join-Path $drives[0].Root $data.relative
 }
 if (!(Test-Path -LiteralPath $file -PathType Leaf)) { return }
+# Check again after resolving the final path. The desktop menu filters
+# by MIME type, while Windows chooses an application by file extension.
 $ext = [IO.Path]::GetExtension($file).ToLowerInvariant()
 $types = @{
     'notepad.exe' = '.txt','.log','.md','.json','.csv'

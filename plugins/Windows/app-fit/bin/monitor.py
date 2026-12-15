@@ -19,6 +19,8 @@ PROTECTED = set(("system smss csrss wininit winlogon lsass services svchost dwm 
 
 
 def applications(cells):
+    # A menu also has a window handle. Group only top-level windows by
+    # process so opening a submenu cannot add a second process row.
     rows = {}
     for c in cells:
         pid, exe, window = c.get("pid"), c.get("exe"), c.get("id")
@@ -147,6 +149,8 @@ name=section-0
         self.pending = None
         if prompt.returncode:
             return
+        # While the confirmation was open, a process could have exited or
+        # replaced a window. Recompute the tag from a fresh list before acting.
         row = snapshot(self.machine).get(tag)
         if not row or (action == "end" and not row["canEnd"]):
             raise ValueError("The selected process changed")

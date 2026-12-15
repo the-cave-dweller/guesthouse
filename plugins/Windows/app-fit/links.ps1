@@ -24,6 +24,8 @@ foreach ($kind in $folders.Keys) {
     $path = Join-Path $folder ("Linux (" + $data.machine + ").lnk")
     $exists = Test-Path -LiteralPath $path
     $lnk = $wsh.CreateShortcut($path)
+    # A same-named shortcut may belong to the user or another instance.
+    # Require our own marker on both update and removal.
     if ($exists -and $lnk.Description -ne $marker) { continue }
     if ($data.remove -or $kind -notin $data.keys) {
         if ($exists) { Remove-Item -LiteralPath $path }

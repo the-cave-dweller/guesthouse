@@ -117,6 +117,8 @@ class Appearance:
             current = colors(self.path)
         except (configparser.Error, UnicodeError):
             return
+        # Plasma can write the palette and the accent in separate updates.
+        # Require the same pair twice so Windows never sees an intermediate mix.
         if not current or current != self.candidate:
             self.candidate = current
             return
@@ -260,6 +262,9 @@ def request(token, key, path):
         try:
             client.connect(address(token))
         except (FileNotFoundError, ConnectionRefusedError):
+            # A stale menu can outlive the session. Open once locally only
+            # when delivery never started. Retrying after a lost reply could
+            # open the same document in two editors.
             if valid_document(Path(path), key):
                 return native_once(path)
             raise
@@ -292,6 +297,9 @@ class Menus:
             self.server = None
             self.keys = set()
         for key in APPS:
+            # Keep the desktop ID stable across sign-ins. Removing just our
+            # entries while offline lets KDE choose a local handler without
+            # rewriting the user's saved preference in mimeapps.list.
             filename = f"guesthouse-{self.token}-{key}.desktop"
             for folder, launcher in ((self.folder, False), (desktop_path("DATA") / "applications", True)):
                 if key == "choose" and launcher:
@@ -332,6 +340,8 @@ def known_dirs():
     env = desktop_env()
     home = Path(env["HOME"]).resolve()
     found = {}
+    # Match roles, never translated names. An unset XDG role can resolve
+    # to the home directory. Treat that as disabled instead of sharing home.
     for key in FOLDERS:
         raw = subprocess.check_output(["xdg-user-dir", key], env=env, text=True, timeout=3).rstrip("\n")
         path = Path(raw)
@@ -360,6 +370,8 @@ def read_plan(machine):
     return json.loads(file.read_text()) if file.exists() else None
 
 
+# Dedicated shares leave existing content where it is. A link with the
+# expected name alone is insufficient proof that we created it.
 def linux_links(machine, plan, remove):
     if plan["direct"]:
         return
@@ -524,6 +536,8 @@ class Desktop:
         self.options = options
         self.theme = Appearance(machine)
         self.menus = Menus(machine)
+        from panel import Panel
+        self.panel = Panel(machine, identity(machine), desktop_path("DATA") / "applications", desktop_env())
         from monitor import Monitor
         self.monitor = Monitor(machine)
         self.monitor_after = 0
@@ -552,11 +566,28 @@ class Desktop:
             if not self.dialog or self.dialog.poll() is not None:
                 self.dialog = subprocess.Popen([sys.executable, "-B", __file__, "folders", self.machine])
 
-    def tick(self, signed, status):
+    def tick(self, signed, status, windows=True):
         now = time.monotonic()
         if not signed or now < self.after:
             return
-        self.active = True
+        self.active = windows
+        try:
+            self.panel.tick(self.options.get("dynamic_pins") is True, now)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            status("warn", "Cannot refresh pinned apps. Check Plasma and qdbus6.")
+        # A side query can start the App Windows helper. It rearranges the
+        # entire desktop for capture, so never probe it in Show Screen.
+        if not windows:
+            # Restore the native binding when leaving App Windows. The
+            # screen viewer cannot map a click to an individual guest app.
+            if self.selection.enabled:
+                self.selection.stop()
+            if self.enabled:
+                self.menus.apply(False)
+                self.enabled = None
+            if self.monitor.bus:
+                self.monitor.stop(False)
+            return
         if now >= self.select_after:
             try:
                 self.selection.tick(self.options.get("close_selected") is True)
@@ -597,6 +628,12 @@ class Desktop:
             status("warn", "Desktop integration could not reach a requested feature. Retrying.")
 
     def close(self, reason):
+        try:
+            self.panel.close(reason)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            # Panel availability must not decide whether we release the
+            # shortcut, file handlers or the viewer when a session ends.
+            print("Could not synchronize Plasma launchers.", file=sys.stderr)
         if self.dialog and self.dialog.poll() is None:
             self.dialog.terminate()
         try:

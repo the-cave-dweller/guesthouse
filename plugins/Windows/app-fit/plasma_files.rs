@@ -11,6 +11,8 @@ use std::io::Read;
 use std::sync::Arc;
 
 fn action(script: &str, data: serde_json::Value) -> Result<Request, String> {
+    // Encode the data separately from the script. A path can contain a
+    // quote or a dollar sign and must survive PowerShell parsing literally.
     let input = base64_encode(data.to_string().as_bytes());
     let code = format!(
         "$ErrorActionPreference = 'Stop'\n$data = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{input}')) | ConvertFrom-Json\n{script}"
