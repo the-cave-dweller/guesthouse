@@ -12,3 +12,5 @@ python3 plugins/pack.py target/plugins/app-fit app-fit.zip
 ```
 
 The build uses an isolated Git snapshot and a separate Cargo target. The base viewer stays untouched. The patch and protocol checks must pass for each host update. If an incompatible Windows helper rejects the link twice, the optional viewer exits and the companion tries the installed Guesthouse viewer once. A failed fallback leaves the machine running. Keep the source revision and build instructions alongside any distributed binaries.
+
+On Wayland desktops with presentation feedback, the plugin waits for a fresh picture of the same window before showing the host pointer after a software cursor. The delay is capped at 32 ms for idle windows. Input continues immediately. Windows can still draw software pointers inside the picture.

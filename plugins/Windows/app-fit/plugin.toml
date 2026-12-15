@@ -2,7 +2,7 @@ api = 1
 id = "app-fit"
 name = "Plasma Desktop Integration for Windows"
 description = "Run Windows apps as individual Plasma windows with native cursor, live resizing and monitor-aware scaling. Requires App Windows and Wayland."
-version = "0.1.8"
+version = "0.1.9"
 run = "bin/host"
 capabilities = ["events"]
 
