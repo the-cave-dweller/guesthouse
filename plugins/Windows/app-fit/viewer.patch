@@ -852,8 +852,8 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
 
          while hub.running {
 -            let timeout = if hub.pending_abs.is_some() {
-+            let timeout = if hub.border.is_some() {
-+                Some(Duration::from_millis(8))
++            let timeout = if let Some(job) = hub.border {
++                Some(job.wait(Instant::now()))
 +            } else if hub.pending_abs.is_some() {
                  Some(ABS_MIN_INTERVAL)
              } else {
@@ -1898,7 +1898,7 @@ diff --git a/linux/screen/src/app_windows/native_border.rs b/linux/screen/src/ap
 new file mode 100644
 --- /dev/null
 +++ b/linux/screen/src/app_windows/native_border.rs
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,293 @@
 +//! Optional Windows border resize for the Task Manager main window.
 +//! Keep one grab across consecutive events from the same compositor drag.
 +//! A failed attempt never starts a retry loop or a guest resize request.
@@ -1919,7 +1919,6 @@ new file mode 100644
 +    Waiting,
 +    Aimed,
 +    Pressed,
-+    Moving,
 +    Ending,
 +}
 +
@@ -1936,8 +1935,12 @@ new file mode 100644
 +}
 +
 +impl Drag {
++    pub(super) fn wait(&self, now: Instant) -> Duration {
++        self.due.saturating_duration_since(now).min(Duration::from_millis(8))
++    }
++
 +    fn held(&self) -> bool {
-+        matches!(self.phase, Phase::Pressed | Phase::Moving | Phase::Ending)
++        matches!(self.phase, Phase::Pressed | Phase::Ending)
 +    }
 +}
 +
@@ -2026,7 +2029,9 @@ new file mode 100644
 +                job.target = target;
 +                job.last_change = Instant::now();
 +                if job.phase == Phase::Ending {
-+                    job.phase = Phase::Moving;
++                    // Follow the latest configure immediately once the button is down.
++                    job.phase = Phase::Pressed;
++                    job.due = job.last_change;
 +                }
 +            }
 +            return;
@@ -2123,7 +2128,6 @@ new file mode 100644
 +            return;
 +        }
 +        self.pending_abs = None;
-+        let interactive = self.views.get(&job.sid).is_some_and(|v| v.live.dragging);
 +        let Some(g) = self.guest_input.as_mut() else { return };
 +        let delay = match job.phase {
 +            Phase::Waiting => {
@@ -2132,23 +2136,18 @@ new file mode 100644
 +                self.guest_tablet_primed = true;
 +                g.move_to(tablet_value(x, job.screen.w), tablet_value(y, job.screen.h));
 +                job.phase = Phase::Aimed;
-+                if interactive { 28 } else { 16 }
++                12
 +            }
 +            Phase::Aimed => {
 +                g.button("left", true);
 +                job.phase = Phase::Pressed;
-+                if interactive { 24 } else { 16 }
++                12
 +            }
-+            Phase::Pressed | Phase::Moving => {
-+                // A maximize/restore already has its final rectangle. Do not ask DWM
-+                // to paint a half-size window en route or after the host drag ends.
-+                let size = if interactive && job.phase == Phase::Pressed {
-+                    job.phase = Phase::Moving;
-+                    (job.frame.w.midpoint(job.target.0), job.frame.h.midpoint(job.target.1))
-+                } else {
-+                    job.phase = Phase::Ending;
-+                    job.target
-+                };
++            Phase::Pressed => {
++                // Configure events already describe the drag path. An invented
++                // midpoint would add latency and a second visible size change.
++                job.phase = Phase::Ending;
++                let size = job.target;
 +                let Some((x, y)) = point(job.frame, size, job.screen) else {
 +                    self.cancel_border();
 +                    return;
