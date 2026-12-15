@@ -1,0 +1,20 @@
+api = 1
+id = "spatial-game-depth"
+name = "SpatialHub game depth"
+description = "Select fullscreen Windows games for Linux depth, effects and GPU controls. Requires SpatialHub 3.6.14. Re-enter fullscreen after changes."
+version = "0.1.2"
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "games"
+kind = "text"
+label = "Game executables, separated by commas"
+longest = 800
+default = ""
+
+[[setting]]
+key = "screen_game"
+kind = "toggle"
+label = "Game effects for all of Show Screen"
+default = false

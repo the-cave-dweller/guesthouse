@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Per-session opt-in for the existing SpatialHub viewer. No capture or device access."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import stat
+
+PLUGIN = "spatial-game-depth"
+EVENTS = ["signed-in","nobody-signed-in","guest-restarting","qemu-replaced","stopping","stopped"]
+EXCLUDED = {"steam", "steamwebhelper", "explorer", "applicationframehost", "msedge",
+            "epicgameslauncher", "goggalaxy", "eadesktop", "gamebar", "program"}
+
+
+def names(value):
+    # Match the executable stem in Guesthouse's per-program Wayland app ID.
+    if not isinstance(value, str) or len(value) > 800:
+        return set()
+    result = set()
+    for candidate in value.split(","):
+        item = candidate.strip().lower()
+        if not re.fullmatch(r"[^/\\:*?\"<>|\x00-\x1f]+\.exe", item):
+            continue
+        slug = re.sub("[^a-z0-9]+", "-", item[:-4]).strip("-")
+        if 0 < len(slug) <= 96 and slug not in EXCLUDED:
+            result.add(slug)
+    return result
+
+
+def selected(settings):
+    wanted = names(settings.get("games"))
+    # A screen never identifies the foreground executable. Keep it separate
+    # from the list, including a real program called "screen.exe".
+    if settings.get("screen_game") is True:
+        wanted.add("@screen")
+    return wanted
+
+
+def render_card(machine, env):
+    # Follow Guesthouse's machine override, then its setup card. Only share
+    # a PCI address. A separate store may have a different card or VM ID.
+    try:
+        store = Path(env["GUESTHOUSE_STORE"])
+        folder = Path(env["GUESTHOUSE_MACHINES"])
+        config = json.loads((folder / machine / "machine.json").read_text())
+        pci = config.get("amd_gpu") or json.loads((store / "setup/setup.json").read_text())["card"]["pci"]
+        if re.fullmatch("[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]", pci.lower()):
+            return pci.lower().encode("ascii")
+    except (KeyError, AttributeError, OSError, ValueError, TypeError):
+        pass
+    return b""
+
+
+class Active:
+    """Publish a selection only while the guest user is signed in.
+
+    The viewer checks a lock on each marker. A stale file after a crash
+    cannot opt a game in. Compare inodes before unlinking on sign-out so
+    that an unrelated replacement survives.
+    """
+    def __init__(self, root, machine):
+        if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",machine):
+            raise ValueError("Invalid machine ID")
+        self.root = root
+        self.machine = machine
+        self.prefix = "spatialhub-vm." + machine + "."
+        self.opened = {}
+
+    def apply(self, wanted):
+        for item in self.opened.keys() - wanted:
+            path, fd = self.opened.pop(item)
+            try:
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(fd)
+        for item in wanted - self.opened.keys():
+            path = self.root / (self.prefix + item)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                        info.st_nlink != 1 or info.st_mode & 0o077):
+                    raise ValueError("Invalid session marker")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not os.path.samestat(info, path.lstat()):
+                    raise ValueError("Marker changed")
+                # Only replace our own short, versioned metadata after a
+                # crash. Never truncate unrelated content at this path.
+                card = render_card(self.machine, os.environ)
+                old = os.pread(fd, 64, 0)
+                if old and not re.fullmatch(rb"pci=[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]", old):
+                    raise ValueError("Unexpected marker content")
+                payload = b"pci=" + card if card else b""
+                if old != payload:
+                    if payload:
+                        os.pwrite(fd, payload, 0)
+                    os.ftruncate(fd, len(payload))
+                self.opened[item] = (path,fd)
+            except BaseException:
+                os.close(fd)
+                raise
+
+
+def serve(conn, root, machine):
+    def send(t, **fields):
+        conn.sendall(json.dumps(dict(t=t,**fields)).encode())
+    def read():
+        data = conn.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        packet = json.loads(data)
+        if not isinstance(packet,dict):
+            raise ValueError("Invalid message")
+        return packet
+    send("hello",v=1,plugin=PLUGIN)
+    h = read()
+    if (h.get("t") != "hello" or h.get("v") != 1 or h.get("plugin") != PLUGIN or
+            h["machine"].get("os") != "windows" or h["machine"].get("id") != machine or
+            "events" not in h.get("granted",[])):
+        send("status", level="warn", text="Waiting for Windows session events.")
+        return
+    active = Active(root, machine)
+    # Selection only. The viewer owns the output GPU, capture and depth
+    # computation. It consumes these names on the next fullscreen transition.
+    wanted = selected(h["settings"])
+    send("subscribe",id=1,kinds=EVENTS)
+    running = False
+    try:
+        while True:
+            packet = read()
+            t = packet["t"]
+            if t == "revoked" or (t == "answer" and not packet.get("ok")):
+                return
+            if t == "settings":
+                wanted = selected(packet["settings"])
+            elif t == "event" and packet["kind"] in EVENTS:
+                if packet["kind"] in ("stopping","stopped"):
+                    return
+                running = packet["kind"] == "signed-in"
+            else:
+                continue
+            active.apply(wanted if running else set())
+            if not running:
+                send("status", level="ok", text="Waiting for Windows sign-in.")
+            elif "@screen" in wanted:
+                send("status", level="ok", text="Game effects selected for the full Windows screen and listed windows.")
+            elif not wanted:
+                send("status", level="warn", text="Add a game executable, for example ExampleGame.exe.")
+            else:
+                send("status", level="ok", text=f"{len(wanted)} executable names selected for the SpatialHub viewer.")
+    finally:
+        active.apply(set())
+
+
+def stop(*_):
+    raise SystemExit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM,stop)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as conn:
+        conn.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            serve(conn,Path("/run/user") / str(os.getuid()),os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError,BrokenPipeError,ConnectionResetError):
+            pass
