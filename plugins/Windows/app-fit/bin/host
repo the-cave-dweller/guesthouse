@@ -23,12 +23,13 @@ def desktop_mode(settings):
     return "adaptive" if settings.get("desktop")=="adaptive" else "linux"
 
 
-def viewer_for(machine, mode, desktop, native=False):
+def viewer_for(machine, mode, desktop, native=False, border=False):
     base = os.environ.get("GUESTHOUSE_PROGRAM","")
     if not base or not Path(base).is_absolute() or not os.environ.get("WAYLAND_DISPLAY"):
         return None, "Start the local build from its Wayland launcher."
     env = {k:v for k,v in os.environ.items() if not k.startswith("GUESTHOUSE_PLUGIN")}
     env.pop("GUESTHOUSE_MACHINE",None)
+    env.pop("GUESTHOUSE_TASK_BORDER",None)
     executable=VIEWER
     if native:
         executable=Path(base)/"guesthouse-screen"
@@ -39,6 +40,8 @@ def viewer_for(machine, mode, desktop, native=False):
     else:
         env["GUESTHOUSE_APP_PRESENTATION"]=mode
         env["GUESTHOUSE_APP_DESKTOP"]=desktop
+        if border is True:
+            env["GUESTHOUSE_TASK_BORDER"]="on"
     try:
         # Respect the user's existing choice. Never enable App Windows, switch out of
         # Show Screen, provision a guest agent, or attach input devices on our own.
@@ -100,6 +103,7 @@ def serve(link):
         return
     mode=safe_mode(h["settings"])
     desktop=desktop_mode(h["settings"])
+    border=h["settings"].get("task_border") is True
     native=False
     say("subscribe",id=1,kinds=EVENTS)
     child=None
@@ -152,7 +156,7 @@ def serve(link):
         if not attempted:
             attempted=True
             waiting=None
-            child,why=viewer_for(machine,mode,desktop,native)
+            child,why=viewer_for(machine,mode,desktop,native,border)
             status("ok" if child is not None else "warn",why)
 
     try:
@@ -167,6 +171,7 @@ def serve(link):
             if tag=="settings":
                 mode=safe_mode(msg["settings"])
                 desktop=desktop_mode(msg["settings"])
+                border=msg["settings"].get("task_border") is True
                 status("ok","Window fit saved for the next viewer start.")
             if tag!="event":
                 continue

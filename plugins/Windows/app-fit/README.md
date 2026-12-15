@@ -4,7 +4,9 @@ For Linux Wayland desktops with App Windows enabled. This experimental viewer fo
 
 **Window fit** offers equivalent proportions or stretch. **Desktop resolution** follows the largest active Linux output by pixel area or uses adaptive packing. Changes apply when the viewer starts again. Logical window units and the actual guest display resolution may differ. During a move the viewer holds the last complete picture while Windows repacks the desktop. Large moves may briefly show a scaled image.
 
-Restored windows fit within the logical work area reported by the compositor. On some Windows builds, Task Manager refuses resize requests and the Windows helper may return a stale crop. The plugin resizes the main Task Manager window on the host and maps the pointer to the full guest image. Its dialogs and other applications keep native resizing. In equivalent mode a free window settles to the original aspect ratio. A maximized or tiled window can show margins when the aspect ratios differ. In stretch mode the picture fills the window.
+Restored windows fit within the logical work area reported by the compositor. On some Windows builds, Task Manager refuses ordinary resize requests. Enable **Resize Task Manager via guest pointer** before the next viewer start to let the viewer briefly drag a Windows corner while the main Task Manager window has focus on both desktops. The viewer checks the foreground window and avoids starting a drag during other input. Restoring and maximizing request the final size directly. If the drag is unavailable, equivalent fit can leave margins. Stretch fills the window.
+
+Rounded corners use the radius supplied by the Windows helper. On supported shared-memory SDR frames the viewer blends the edges with the desktop. Square windows, unsupported formats and frames without reliable corner information keep the normal rectangular presentation. The viewer uses the compositor's cursor shapes when available. No additional compositor extension is required.
 
 From the repository root, with the [Linux build dependencies](../../../CONTRIBUTING.md) and Python 3 installed, run
 

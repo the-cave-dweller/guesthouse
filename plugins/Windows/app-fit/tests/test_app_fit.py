@@ -161,3 +161,21 @@ exec /usr/bin/sleep 20''')
                     a.sendall(b'{"t":"event","kind":"stopping"}')
                     worker.join(3)
                 self.assertFalse(worker.is_alive())
+
+    def test_task_border_only_on_explicit_opt_in_and_optional_viewer(self):
+        import runpy
+        from unittest.mock import patch
+        impl=runpy.run_path(str(self.base/"host"))
+        native=self.base/"base"
+        native.mkdir()
+        for name in ("guesthouse-screen","guesthouse-vm"):
+            shutil.copy(self.base/name,native/name)
+        with patch.dict(os.environ,dict(GUESTHOUSE_PROGRAM=str(native),WAYLAND_DISPLAY="mock",
+                GUESTHOUSE_TASK_BORDER="on")), patch("subprocess.run") as show, patch("subprocess.Popen") as launch:
+            show.return_value.stdout=b'{"app-windows":"on"}'
+            for fallback in (False,True):
+                for border in (False,True,"on",1):
+                    impl["viewer_for"]("test","equivalent","linux",fallback,border)
+                    env=launch.call_args.kwargs["env"]
+                    expected="on" if border is True and not fallback else None
+                    self.assertEqual(env.get("GUESTHOUSE_TASK_BORDER"),expected)
