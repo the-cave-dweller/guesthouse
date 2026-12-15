@@ -1,0 +1,31 @@
+api = 1
+id = "work-apps"
+name = "Startup Apps for Windows"
+version = "0.1.0"
+description = "Choose Start menu apps for this VM. Requires App Windows and KDialog. Automatic launch is optional and applies to all Windows sign-ins on this machine."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "picker"
+kind = "button"
+label = "Choose Windows apps"
+default = false
+
+[[setting]]
+key = "automatic"
+kind = "toggle"
+label = "Open selected apps at Windows sign-in"
+default = false
+
+[[setting]]
+key = "launch"
+kind = "button"
+label = "Open selected apps now"
+default = false
+
+[[setting]]
+key = "clear"
+kind = "button"
+label = "Clear selection"
+default = false

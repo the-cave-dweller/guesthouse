@@ -12,6 +12,19 @@ La parte de Linux puede empezar con la máquina en marcha. Si el plugin trae arc
 
 Si aparecen posibles archivos de controlador de Windows, comprueba el proveedor y la firma antes de aceptar. El aviso se basa en las extensiones de los archivos declarados. Un instalador también puede contener controladores. Quitar el plugin puede dejar cambios de ese instalador en Windows.
 
+## Complementos de trabajo
+
+- **Startup Apps for Windows** necesita App Windows y una sesión de Windows iniciada. Abre **Choose Windows apps**, selecciona hasta 16 programas y acepta. Usa **Open selected apps now** para probar. Activa **Open selected apps at Windows sign-in** para abrirlos al iniciar sesión. La lista se comparte entre las cuentas de esa máquina. Usa **Clear selection** para borrarla antes de quitar el plugin. Reconectar el plugin a una sesión iniciada puede volver a abrir la selección.
+- **Work Devices for Windows** muestra los recursos con **Check work setup**. **Show manual USB controls** abre los controles de Guesthouse. **Attach** presta un USB y **Detach** lo devuelve. Lee los avisos de permisos y desmonta los discos antes de prestarlos. Deja en Linux el teclado, el ratón y los dispositivos de seguimiento y de la pantalla. Devuelve el USB antes de quitar el plugin o desde Hardware después. Apagar la máquina también lo devuelve.
+
+Los dos usan KDialog y Python 3 en Linux. El diagnóstico solo comprueba ajustes y disponibilidad en Linux. No graba contenido ni instala dispositivos virtuales.
+
+## Etiquetas y actualizaciones
+
+**Display Labels for Windows** guarda un nombre para la GPU y otro para el monitor virtual por máquina. Ambos aparecen en la fila del plugin en Linux. Deja el campo vacío para volver al valor inicial. La identidad de los dispositivos en Windows queda intacta. **Refresh display status** lee la configuración de pantalla. Si cambia la respuesta del programa, conserva las etiquetas y muestra un aviso.
+
+Usa la misma biblioteca de máquinas y la misma carpeta de configuración al actualizar el anfitrión. Para actualizar un plugin conserva su identificador y las claves de sus ajustes. Al cambiar el paquete, revisa y confirma otra vez sus permisos. Si una nueva versión del anfitrión deja de aceptar el plugin, desactívalo y vuelve al visor habitual mientras se actualiza el complemento.
+
 ## Crear uno con dos archivos
 
 1. Copia [este ejemplo](Windows/session-status) y llama a la carpeta `mi-estado`.
@@ -44,6 +57,8 @@ label = "Mostrar estado"
 kind = "toggle"
 default = true
 ```
+
+Usa `kind = "button"` con `default = false` para una acción manual. Guarda el valor inicial de `hello` y responde solo a cambios posteriores en `settings`. Con `kind = "usb"` y el mismo valor inicial, el interruptor despliega los controles manuales del anfitrión. No da acceso USB automático al plugin. Ambos controles son por máquina.
 
 También puedes usar una lista de opciones, un número o texto. [CPU Sharing](Windows/shared-cpu) incluye una lista funcional.
 

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Select Start menu entries on the host, then open only those on sign-in."""
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import socket
+import subprocess
+import tempfile
+import unicodedata
+
+PLUGIN = "work-apps"
+TITLE = "Startup Apps for Windows"
+LIMIT = 16
+HERE = Path(__file__).resolve().parent
+
+
+def clean(text):
+    return (isinstance(text, str) and bool(text) and len(text) <= 2048
+            and not text.startswith("-") and not any(unicodedata.category(c)[0] == "C" for c in text))
+
+
+def catalogue(machine):
+    raw = subprocess.check_output([HERE / "work_catalog", machine], timeout=30)
+    if len(raw) > 12 * 1024 * 1024:
+        raise ValueError("Inventory too large")
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or len(rows) > 4096:
+        raise ValueError("Invalid inventory")
+    entries = [(r["id"], r["name"]) for r in rows if isinstance(r, dict)
+               and clean(r.get("id")) and clean(r.get("name"))]
+    counts = collections.Counter(key.casefold() for key, _ in entries)
+    return {key: label for key, label in entries if counts[key.casefold()] == 1}
+
+
+def read_selection(file):
+    if not file.exists():
+        return {}
+    saved = json.loads(file.read_bytes())
+    if (not isinstance(saved, dict) or len(saved) > LIMIT
+            or not all(clean(k) and clean(v) for k, v in saved.items())):
+        raise ValueError("Invalid saved list")
+    return saved
+
+
+def save(file, items):
+    if not items:
+        file.unlink(missing_ok=True)
+        return
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as tmp:
+        tmp.write(json.dumps(items).encode())
+    try:
+        os.replace(tmp.name, file)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def choose(entries, previous):
+    if not entries:
+        raise ValueError("No apps")
+    keys = sorted(entries, key=lambda key: (entries[key].casefold(), key))
+    labels = collections.Counter(entries.values())
+    args = ["kdialog", "--title", TITLE, "--separate-output", "--checklist",
+            f"Choose up to {LIMIT} apps for this machine. Clear all to forget the list."]
+    for i, key in enumerate(keys):
+        label = entries[key]
+        if labels[label] > 1:
+            label += f" ({key})"
+        args += [str(i), "  " + label[:220], "on" if previous.get(key) == entries[key] else "off"]
+    action = subprocess.run(args, stdout=subprocess.PIPE, text=True, check=False)
+    if action.returncode:
+        return None
+    indices = action.stdout.splitlines()
+    if len(indices) > LIMIT or not all(i.isdecimal() and int(i) < len(keys) for i in indices):
+        raise ValueError("Too many selections")
+    return {keys[int(i)]: entries[keys[int(i)]] for i in indices}
+
+
+def launch(vm, machine, selected, entries, cancelled):
+    opened = 0
+    for key, name in selected.items():
+        if cancelled():
+            break
+        if entries.get(key) != name:
+            continue
+        try:
+            subprocess.run([vm, "app", machine, key, "--start-menu"], timeout=12,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            opened += 1
+        except subprocess.SubprocessError:
+            continue
+    return opened
+
+
+def run(link, machine, state, vm):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", machine):
+        return
+    file = state / (machine + ".json")
+
+    def send(t, **data):
+        link.sendall(json.dumps(dict(t=t, **data)).encode())
+
+    def status(text, level="ok"):
+        send("status", text=text, level=level)
+
+    def cancelled():
+        # A pending setting, logout or disconnect takes priority over more launches.
+        return bool(select.select([link], [], [], 0)[0])
+
+    def open_saved():
+        saved = read_selection(file)
+        if not saved:
+            status("Choose apps first. No apps opened.")
+            return
+        count = launch(vm, machine, saved, catalogue(machine), cancelled)
+        status(f"Opened {count} of {len(saved)} selected apps."
+               + (" Check the selection." if count != len(saved) else ""),
+               "ok" if count == len(saved) else "warn")
+
+    send("hello", v=1, plugin=PLUGIN)
+    hello = json.loads(link.recv(65536))
+    guest = hello.get("machine", {})
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != PLUGIN
+            or guest.get("id") != machine or guest.get("os") != "windows"
+            or "events" not in hello.get("granted", [])):
+        return
+    options = hello["settings"]
+    signed = False
+    send("subscribe", id=1, kinds=["signed-in", "nobody-signed-in", "guest-restarting", "stopping", "stopped"])
+    while data := link.recv(65536):
+        msg = json.loads(data)
+        t = msg.get("t")
+        event = msg.get("kind") if t == "event" else None
+        if t == "revoked" or (t == "answer" and not msg.get("ok")) or event in ("stopping", "stopped"):
+            break
+        try:
+            if event in ("nobody-signed-in", "guest-restarting"):
+                signed = False
+                status("Waiting for Windows sign-in.")
+            elif event == "signed-in" and not signed:
+                signed = True
+                if options.get("automatic"):
+                    open_saved()
+                else:
+                    status(f"{len(read_selection(file))} selected. Automatic launch is off.")
+            elif t == "settings":
+                old, options = options, msg["settings"]
+                changed = {k for k, value in options.items() if old.get(k) != value}
+                if "clear" in changed:
+                    if subprocess.run(["kdialog", "--title", TITLE, "--yesno",
+                                       "Forget the app selection for this machine?"]).returncode == 0:
+                        save(file, {})
+                        status("Selection cleared. No apps will be opened.")
+                elif not signed:
+                    status("Sign in to Windows to choose or open apps.", "warn")
+                elif "picker" in changed:
+                    picked = choose(catalogue(machine), read_selection(file))
+                    if picked is not None:
+                        save(file, picked)
+                        status(f"{len(picked)} apps selected. Automatic launch is "
+                               + ("on." if options.get("automatic") else "off."))
+                elif "launch" in changed:
+                    open_saved()
+                elif "automatic" in changed:
+                    status("Automatic launch at Windows sign-in is "
+                           + ("on." if options.get("automatic") else "off."))
+        except FileNotFoundError:
+            status("Install KDialog and check the plugin's app reader.", "warn")
+        except (ValueError, OSError, subprocess.SubprocessError):
+            status("Check App Windows, the app list and the selection limit. No new choices saved.", "warn")
+
+
+if __name__ == "__main__":
+    program = os.environ.get("GUESTHOUSE_PROGRAM")
+    cli = Path(program) / "guesthouse-vm" if program else shutil.which("guesthouse-vm")
+    if not cli:
+        raise SystemExit("Guesthouse CLI unavailable")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
+        conn.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        run(conn, os.environ["GUESTHOUSE_MACHINE"], Path(os.environ["GUESTHOUSE_PLUGIN_STATE"]), cli)

@@ -29,6 +29,7 @@ mkdir -p "$plugin/bin" "$payload/bin"
 cp "$here/bin/example" "$plugin/bin/example"
 cp "$built" "$payload/bin/example-echo.exe"
 cp "$here/plugin.toml" "$plugin/plugin.toml"
+cp "$here/LICENSE" "$plugin/LICENSE"
 
 # Each file of the payload has a line of its own in [guest.windows.sha256], which gets its hash.
 for file in bin/example-echo.exe; do

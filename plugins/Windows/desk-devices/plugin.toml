@@ -1,0 +1,19 @@
+api = 1
+id = "desk-devices"
+name = "Work Devices for Windows"
+version = "0.1.0"
+description = "Check display, audio, camera availability and machine resources. Use Guesthouse's manual USB controls. This plugin cannot move devices by itself."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "check"
+kind = "button"
+label = "Check work setup"
+default = false
+
+[[setting]]
+key = "devices"
+kind = "usb"
+label = "Show manual USB controls"
+default = false

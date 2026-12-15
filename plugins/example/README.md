@@ -42,3 +42,5 @@ cargo test -p guesthouse-plugins-core --test example
 The first runs the program against a stand-in Guesthouse that sends what the link's golden files hold,
 and `pack.sh` with a stand-in `cargo`. The second runs the echo on any PC. The third holds the example
 to what this build of Guesthouse reads and says.
+
+This example, including the host companion and Windows service, is licensed under GPL-2.0-or-later. The packaging script includes [LICENSE](LICENSE).
