@@ -122,7 +122,30 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
                 item
             })
             .collect();
-        let all = json!({"plugins": items, "problems": listing.problems});
+        let mut all = json!({"plugins": items, "problems": listing.problems});
+        // Use the same ceiling as Hardware. Windows can touch the entire
+        // assignment, so a dynamic target never counts as extra host RAM.
+        if let Some(machine) = machine
+            && machine.has_gpu()
+            && standing.iter().flatten().any(|on| {
+                on.enabled
+                    && on.waits.is_none()
+                    && on.unfit.is_none()
+                    && on.entry.manifest.capabilities.iter().any(|name| name == "adjust-memory")
+            })
+            && let Ok(limit) = crate::host::ram_limit_for(context, machine)
+        {
+            use crate::host::{GIB, IO_SPACE_GIB, available_ram, desktop_headroom, total_ram};
+            let total = total_ram(context);
+            all["memory_plan"] = json!({
+                "total_mib": total >> 20,
+                "available_mib": available_ram(context) >> 20,
+                "keep_mib": desktop_headroom(total) >> 20,
+                "io_mib": IO_SPACE_GIB * (GIB >> 20),
+                "ceiling_gib": limit,
+                "configured_gib": machine.ram_gib,
+            });
+        }
         return Ok(writeln!(out, "{}", guesthouse_basics::json_text::compact(&all))?);
     }
     let rows: Vec<[String; 4]> = listing

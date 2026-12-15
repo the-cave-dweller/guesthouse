@@ -11,7 +11,8 @@
         "guest-install",
         "watch-screen",
         "move-vcpus",
-        "show-screen"
+        "show-screen",
+        "adjust-memory"
       ],
       "settings": {
         "pads": "off",

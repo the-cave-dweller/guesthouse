@@ -9,6 +9,8 @@
 //! the host does for a plugin that asks, on the machine, its CPUs, its USB devices and its screen, is
 //! `requests.rs`.
 
+#[path = "memory.rs"]
+mod memory;
 #[path = "requests.rs"]
 mod requests;
 #[path = "serve.rs"]
@@ -92,6 +94,7 @@ pub struct Host<'a> {
     written: Option<HostState>,
     /// The plugins were told the machine stopped, which they are told once.
     told_stopped: bool,
+    memory: memory::Control,
 }
 
 impl<'a> Host<'a> {
@@ -109,6 +112,7 @@ impl<'a> Host<'a> {
             stamp: Vec::new(),
             written: None,
             told_stopped: false,
+            memory: memory::Control::default(),
         };
         // The program made it with its pid file. Only this user may open it, and it holds the sockets.
         let _ = crate::context::make_private_folder(&host.notes.join(super::FOLDER));
@@ -159,6 +163,7 @@ impl<'a> Host<'a> {
             }
             self.supervise(now);
             self.look_again();
+            self.check_memory(now, false);
         }
         self.write();
         !self.look.as_ref().is_some_and(Look::off)
@@ -410,6 +415,7 @@ impl<'a> Host<'a> {
             };
             self.tell(&event);
         }
+        self.check_memory(self.context.clock.now(), true);
         for served in self.plugins.values_mut() {
             close(served);
         }

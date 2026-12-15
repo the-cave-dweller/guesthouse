@@ -266,6 +266,29 @@ fn meminfo_bytes(context: &Context, field: &str) -> u64 {
     kib.unwrap_or(0) * KIB
 }
 
+/// Extra room for new programs, measured against MemAvailable. The hardware
+/// limit already reserves space for the running desktop. Subtracting that full
+/// allowance again on a small PC would count much of the desktop twice.
+pub fn desktop_headroom(total: u64) -> u64 {
+    (total / 4).saturating_sub(IO_SPACE_GIB * GIB).clamp(2 * GIB, HOST_KEEPS_MOST_GIB * GIB)
+}
+
+fn available_budget(total: u64, available: u64, limit: u64) -> u32 {
+    if total == 0 || available > total {
+        return 0;
+    }
+    let keep = desktop_headroom(total) + IO_SPACE_GIB * GIB;
+    let room = available.saturating_sub(keep) / GIB;
+    room.min(limit).min(u64::from(u32::MAX)) as u32
+}
+
+/// A ceiling for additional Windows RAM, never a reservation. Keep space
+/// for desktop activity and GPU pins even when the machine has ample swap.
+/// The hardware limit also accounts for other guest slots.
+pub fn demand_budget(context: &Context, machine: &Machine) -> u32 {
+    available_budget(total_ram(context), available_ram(context), ram_limit_for(context, machine).unwrap_or(0))
+}
+
 pub fn available_ram(context: &Context) -> u64 {
     meminfo_bytes(context, "MemAvailable")
 }
@@ -442,6 +465,22 @@ mod tests {
     /// kernel keep.
     const fn sold_with(gib: u64) -> u64 {
         gib * GIB * 97 / 100
+    }
+
+    #[test]
+    fn elastic_growth_leaves_room_for_the_desktop_and_obeys_other_slots() {
+        let small = 15 * GIB + GIB / 2;
+        let limit = RamOffer::new(small, 0).limit_gib();
+        assert_eq!(limit, 7);
+        assert_eq!(available_budget(small, 12 * GIB, limit), 7);
+        assert_eq!(available_budget(small, 10 * GIB, limit), 6);
+        assert_eq!(available_budget(small, 8 * GIB, limit), 4);
+        assert_eq!(available_budget(small, 2 * GIB, limit), 0);
+        assert_eq!(available_budget(small, 12 * GIB, 5), 5);
+        assert_eq!(available_budget(0, 12 * GIB, limit), 0);
+        assert_eq!(available_budget(small, 16 * GIB, limit), 0);
+        assert_eq!(available_budget(32 * GIB, 26 * GIB, 24), 18);
+        assert_eq!(available_budget(94 * GIB, 54 * GIB, 76), 36);
     }
 
     #[test]

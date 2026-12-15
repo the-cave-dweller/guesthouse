@@ -37,6 +37,8 @@ pub struct PluginFact {
 /// What was read, for one machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginFacts {
+    /// Host RAM, independent of the machine's saved size. Read off the UI thread.
+    pub host_ram_mib: u64,
     pub machine: String,
     pub plugins: Vec<PluginFact>,
     /// Folders on the shelf that aren't plugins, each with why.
@@ -65,6 +67,8 @@ impl PluginsState {
     }
 }
 
+/// Keep at most one settings panel open. Include the machine in the key:
+/// switching machines must not expose another machine's settings or USB list.
 pub fn toggle_menu(app: &mut App, machine: &Machine, plugin: String) {
     let Some(item) = fact(app, machine, &plugin) else { return };
     let show_usb = item.on.entry.manifest.settings.iter().any(|s| usb_expanded(item, s));
@@ -113,7 +117,8 @@ pub fn read_facts(context: &guesthouse_app_core::context::Context, machine: &Mac
             PluginFact { on, run, license }
         })
         .collect();
-    PluginFacts { machine: machine.id.clone(), plugins, problems: listing.problems }
+    let host_ram_mib = guesthouse_app_core::host::total_ram(context) >> 20;
+    PluginFacts { machine: machine.id.clone(), plugins, problems: listing.problems, host_ram_mib }
 }
 
 /// Each second, on the card's tab: read again when the machine is another, or what was read is old.

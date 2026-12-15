@@ -370,8 +370,34 @@ impl LocalHost<'_> {
         self.clear_run_folder(machine)?;
         self.remove_old_shared_files();
         // The app's own copies close when this returns, and the memory goes back once both have gone.
-        let memory =
-            (self.context.reserve_memory)(self.context, plan.slot, u64::from(machine.ram_gib) * GIB)?;
+        let memory = if let Some(layout) = plan.dynamic_memory {
+            let ceiling = layout.initial;
+            // Other workloads can start while a snapshot is being written.
+            // Never expand into the desktop reserve if it has since shrunk.
+            let budget = crate::host::demand_budget(self.context, machine);
+            if ceiling > budget {
+                return Err(Failure::new(format!(
+                    "Dynamic RAM needs room for {ceiling} GiB at startup. Only {budget} GiB fit beside Linux. Free memory or lower the plugin startup size and retry."
+                )));
+            }
+            // A second start or a running guest can race the last sample.
+            // Announce only this boot's working set, never its sparse range.
+            crate::ram_pool::Pool::open(self.context, plan.slot)
+                .and_then(|pool| pool.claim(0, ceiling.saturating_mul(1024)))
+                .map_err(|_| {
+                    Failure::new(
+                        "The shared Linux memory budget changed. Retry after the other machine settles.",
+                    )
+                })?;
+            GuestMemory::on_demand(
+                self.context,
+                plan.slot,
+                u64::from(ceiling) * GIB,
+                layout.file_gib() * GIB,
+            )?
+        } else {
+            (self.context.reserve_memory)(self.context, plan.slot, u64::from(machine.ram_gib) * GIB)?
+        };
         jailing::write_note(&plan.run_folder, &plan.jail_note)?;
         plan.note_remote_view_forward()?;
         let mut start = DaemonStart::new(self.context, plan.slot, &plan.ram, plan.vram.as_deref());

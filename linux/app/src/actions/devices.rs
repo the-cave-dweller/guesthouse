@@ -291,7 +291,11 @@ fn choose_profile(app: &mut App, machine: &Machine, n: usize) {
         return;
     };
     let Some(which) = profile::ALL.get(n) else { return };
-    let sizes = profile::sizes(*which, &facts.pc);
+    let mut sizes = profile::sizes(*which, &facts.pc);
+    // A CPU profile must not overwrite the user's fallback when RAM is managed.
+    if facts.dynamic_ram {
+        sizes.ram_gib = machine.ram_gib;
+    }
     if sizes != profile::of(machine) {
         save(app, &machine.id, "performance profile", move |machine| profile::apply(machine, sizes));
     }
@@ -311,6 +315,7 @@ fn step(app: &mut App, machine: &Machine, stepper: DevicesStepper, by: i32) {
                 save(app, id, "cores", move |machine| machine.cores = cores);
             }
         }
+        DevicesStepper::Ram if facts.dynamic_ram => {}
         DevicesStepper::Ram => {
             let ram = within(machine.ram_gib, facts.least_ram, facts.most_ram);
             if ram != machine.ram_gib {

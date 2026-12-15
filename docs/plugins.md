@@ -11,8 +11,7 @@ commands, and `plugins/example` is a plugin to start from.
 
 Only the Linux host runs plugins so far, and only for machines it starts itself: Proxmox's and
 libvirt's hooks start a machine's daemon and nothing else. The tests of the plugin host use stand-ins
-for QEMU, the guest's agent and the desktop, and no plugin's payload has run in a real Windows guest
-yet.
+for QEMU, the guest's agent and the desktop. Validate driver behavior separately on the target guest.
 
 ## What a plugin is
 
@@ -139,6 +138,7 @@ name.
 | `watch-screen` | sees the guest's screen | hands it a connection to the machine's mirror |
 | `guest-port` | can talk to its own program in the guest | makes its ports at each start and hands them over |
 | `guest-install` | installs its own program in Windows | installs its payload, keeps it current and takes it out |
+| `adjust-memory` | can change the Windows memory budget on this machine | reads memory reports and requests bounded adjustments |
 | `move-vcpus` | moves the machine's virtual CPUs between this PC's cores | moves them as `guesthouse-vm pin` does |
 | `usb-devices` | gives the machine USB devices from its list, and takes them back | lists, attaches and detaches the devices its list matches |
 | `show-screen` | opens the machine's screen, and can make it fill a monitor | starts the screen, or brings it forward, filling a monitor if asked |
@@ -252,6 +252,8 @@ What a plugin sends:
 | `subscribe` | `id`, `kinds` | the events to send from now on, by name. Those that hold now come at once. |
 | `watch-screen` | `id` | the machine's mirror |
 | `guest-port` | `id`, `name` | one of its guest ports |
+| `memory-status` | `id` | read the current driver report and renew this controller's lease |
+| `memory-target` | `id`, `mib` | request an absolute memory budget in MiB |
 | `move-vcpus` | `id`, `to` | `vcache`, `other`, `all` or this PC's CPUs, such as `0-7,16-23`, as `guesthouse-vm pin` takes them |
 | `usb-list` | `id` | the devices plugged in that its list matches |
 | `usb-attach`, `usb-detach` | `id`, `device` | a device by the id `usb-list` gives, such as `usb-2-9` |
@@ -262,7 +264,7 @@ What Guesthouse sends:
 | `t` | Fields | What it is |
 |---|---|---|
 | `hello` | as above | first, once the plugin has said who it is |
-| `answer` | `id`, `ok`, and as it applies `error`, `fds`, `port`, `devices` | `fds` counts the descriptors that came with it; `port` is a TCP guest port's port on this PC's loopback; `devices` is `usb-list`'s, each with `id`, `vendor`, `product`, `name` and `attached` |
+| `answer` | `id`, `ok`, and as it applies `error`, `fds`, `port`, `devices`, `memory` | `fds` counts the descriptors that came with it; `port` is a TCP guest port's port on this PC's loopback; `devices` is `usb-list`'s, each with `id`, `vendor`, `product`, `name` and `attached` |
 | `event` | `kind`, and `reason` with `stopped` | something that happened to the machine |
 | `settings` | `settings` | every value again, after one changed |
 | `revoked` | `capability` | a capability you took back, which Guesthouse refuses from then on. This Guesthouse ends the plugin instead when what you granted changes, and starts it with the new grant. |
@@ -272,7 +274,55 @@ start ran QEMU again, as it can while it sets the machine up), `agent-ready`, `s
 `guest-restarting`, `signed-in`, `nobody-signed-in`, `stopping` and `stopped`, whose `reason` says why
 in words.
 
-What each request does:
+### Optional Windows memory control
+
+The `adjust-memory` grant and a per-machine `dynamic_memory` toggle defaulting to
+`false` are both required. Only local GPU boots after installation support it.
+A full shutdown and start connects the driver. The standalone command retains
+the saved RAM. [PC Workspace](../plugins/Windows/shared-cpu/README.md) includes
+a separate experimental package with this grant.
+
+The managed schema uses two machine choices, `startup_memory` and
+`memory_ceiling`, both defaulting to `Automatic`. Only a single approved
+controller can take over sizing. The saved Hardware size is preserved for
+when the switch is off. Installation boots always use normal provisioning.
+Legacy manifests with defaults of `Full ceiling` and `Configured` keep the
+previous behavior. See [PC Workspace](../plugins/Windows/shared-cpu/README.md)
+for the available sizes and operating limits.
+
+Incremental q35 boots omit ACPI S4 to allow negotiation with the guest
+memory driver. A sparse address range needs a compatible guest to install
+additional memory. PC Workspace waits for a quiet desktop and at least
+60 seconds before a 512 MiB probe. It compares the size Windows sees with
+the acknowledged memory before accepting an increase.
+
+`memory-status` returns a `memory` object. Memory sizes use MiB.
+`initial` records the boot size. If `growth_limited` is true, an unconfirmed
+extension has been withdrawn and `maximum` reflects the confirmed limit.
+`growth_room` accounts for pending requests from other slots, and
+`waiting_guests` counts peers that recently needed memory. `paging` vetoes
+reclamation during Windows paging or commit pressure.
+When the guest driver reports a positive commit charge, `committed` gives
+that charge in MiB. A launch may increase commit before the application
+touches all those pages. Treat the value as a demand signal. The charge
+can include page file use and can exceed the physical budget. Older hosts
+and drivers may omit it.
+`maximum` is the effective ceiling, `baseline` the basis for reserves and
+`minimum` the lowest permitted budget. `actual` is the budget acknowledged by
+the guest driver. Windows reports `available` inside that budget. Linux reports
+`linux_available` and the controller protects `linux_margin` for the desktop
+and GPU. Never add the guest's current budget to Linux's available memory.
+
+A successful `memory-target` answer means the request was accepted. Poll
+`memory-status` for completion before another move. Targets must be multiples
+of 256 MiB. One plugin controls a guest at a time. A 25-second lease lets the
+running host release a stalled controller. The host checks the Windows-visible
+total independently after adjustments. If the driver or guest report is
+unavailable, stop adjusting and report that state to the user.
+
+### Request behavior
+
+
 
 - `watch-screen` hands the plugin a connection to the machine's `mirror.sock`, which speaks as
   [A viewer of your own](frame-socket.md) says, starting with the plugin's own hello there. A Windows
@@ -289,7 +339,7 @@ What each request does:
   isn't, is done. What a plugin attached stays attached when the plugin ends, until the machine stops.
 
 Guesthouse does one request at a time, on one thread for all of a machine's plugins.
-`guest-port`, `watch-screen`, `move-vcpus`, `show-screen` and the `usb-` requests count towards at most 30 a minute
+`guest-port`, `watch-screen`, `move-vcpus`, `memory-status`, `memory-target`, `show-screen` and the `usb-` requests count towards at most 30 a minute
 for each plugin; past that they are refused until a minute has gone. A plugin that stops reading, so
 that its socket fills, loses its link, as does one that sends a packet longer than 64 KiB.
 

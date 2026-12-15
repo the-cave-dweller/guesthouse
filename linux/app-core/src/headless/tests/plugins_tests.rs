@@ -192,3 +192,27 @@ fn the_plugins_words_are_checked() {
     assert!(usage_of("plugins list --sha256 0").contains("only for enable"));
     assert!(usage_of("plugins set win a key").contains("plugins needs list"));
 }
+
+#[test]
+fn memory_plan_uses_the_hardware_limit_only_for_an_agreed_plugin() {
+    let scratch = Scratch::new();
+    let (context, machine) = with_plugin(&scratch);
+    scratch.write("download/watcher/plugin.toml", WATCHER.replace("events", "adjust-memory"));
+    let folder = scratch.path("download/watcher");
+    said(&context, &format!("plugins install {}", folder.display())).1.unwrap();
+    let plan = || {
+        let (text, result) = said(&context, "plugins list win --json");
+        result.unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["memory_plan"].clone()
+    };
+    assert!(plan().is_null());
+    let Err(Problem::Failed(failure)) = said(&context, "plugins enable win watcher").1 else {
+        panic!("unexpected grant")
+    };
+    let hash = named_sha256(&failure.0);
+    said(&context, &format!("plugins enable win watcher --yes --sha256 {hash}")).1.unwrap();
+    assert_eq!(plan()["ceiling_gib"], crate::host::ram_limit_for(&context, &machine).unwrap());
+    assert_eq!(plan()["configured_gib"], machine.ram_gib);
+    said(&context, "plugins disable win watcher").1.unwrap();
+    assert!(plan().is_null());
+}

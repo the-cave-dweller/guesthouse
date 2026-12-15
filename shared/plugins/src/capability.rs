@@ -22,10 +22,12 @@ pub enum Capability {
     UsbDevices,
     /// The machine's screen window opened, or made to fill a monitor.
     ShowScreen,
+    /// Ask for bounded changes to a running guest's memory through the host.
+    AdjustMemory,
 }
 
 impl Capability {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Events,
         Self::WatchScreen,
         Self::GuestPort,
@@ -33,6 +35,7 @@ impl Capability {
         Self::MoveVcpus,
         Self::UsbDevices,
         Self::ShowScreen,
+        Self::AdjustMemory,
     ];
 
     /// The word a manifest and the link use for it.
@@ -45,6 +48,7 @@ impl Capability {
             Self::MoveVcpus => "move-vcpus",
             Self::UsbDevices => "usb-devices",
             Self::ShowScreen => "show-screen",
+            Self::AdjustMemory => "adjust-memory",
         }
     }
 
@@ -63,6 +67,9 @@ impl Capability {
             Self::MoveVcpus => "moves the machine's virtual CPUs between this PC's cores",
             Self::UsbDevices => "gives the machine USB devices from its list, and takes them back",
             Self::ShowScreen => "opens the machine's screen, and can make it fill a monitor",
+            Self::AdjustMemory => {
+                "can start Windows with less RAM, reclaim idle pages down to a 4 GiB floor and request more RAM within the ceiling you select"
+            }
         }
     }
 

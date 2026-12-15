@@ -253,6 +253,9 @@ pub struct VmPlan {
     pub backing_files: Vec<BackingFile>,
     /// The guest ports of the plugins the machine runs: see `plugin_ports.rs`.
     pub plugin_ports: Vec<crate::plugins::PlannedPort>,
+    /// A consenting plugin requested the Windows Dynamic Memory device for this boot.
+    /// The value is the effective ceiling in GiB for this boot only.
+    pub dynamic_memory: Option<DynamicRam>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +276,111 @@ pub struct QemuJail {
     pub sound_socket: Option<PathBuf>,
     /// The files the disk is built on, which QEMU may only read.
     pub backing_files: Vec<PathBuf>,
+}
+
+/// How much Windows gets immediately and the address space for later loans.
+/// The gap is a hole in a sparse file. A GPU page above q35's PCI hole lives
+/// at its guest address minus 2 GiB, including pages added after startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DynamicRam {
+    pub initial: u32,
+    pub ceiling: u32,
+}
+
+impl DynamicRam {
+    /// Use the same policy in the start checks, the hardware panel and the
+    /// final launch. Never persist a transient Linux budget in machine.json.
+    pub fn for_machine(context: &Context, machine: &Machine) -> Option<Self> {
+        if !machine.has_gpu()
+            || machine.kind != crate::machine::Kind::Windows
+            || machine.installing
+            || machine.ram_gib < crate::machine::MIN_RAM_GIB
+        {
+            return None;
+        }
+        let plugins = crate::plugins::runnable(context, machine);
+        let mut enabled = plugins.iter().filter(|p| p.dynamic_memory());
+        let plugin = enabled.next()?;
+        let single = enabled.next().is_none();
+        let total = crate::host::total_ram(context).div_ceil(crate::host::GIB) as u32;
+        let budget = crate::host::demand_budget(context, machine);
+        let wanted = if single { plugin.elastic_limit() } else { None };
+        let start = if single { plugin.startup_memory(total) } else { None };
+        if single && plugin.manages_start() {
+            // The saved manual value can be either too large for this PC
+            // or smaller than today's working set. It is neither a floor
+            // nor a ceiling for a controller-managed boot.
+            let size = start?.min(wanted?).min(total).min(budget).max(crate::machine::MIN_RAM_GIB);
+            let ceiling = if plugin.settings.get("startup_memory")
+                == Some(&guesthouse_plugins_core::SettingValue::Text("Full ceiling".into()))
+            {
+                size
+            } else {
+                wanted?
+            };
+            return Some(Self::plan(size, Some(ceiling), Some(size), budget, total));
+        }
+        Some(Self::plan(machine.ram_gib, wanted, start, budget, total))
+    }
+
+    // The Windows Hyper-V device requires 32 GiB alignment. The largest
+    // supported incremental start is 16 GiB, below this address.
+    const ADD_AT: u64 = 32;
+    pub fn file_gib(self) -> u64 {
+        if self.initial == self.ceiling {
+            return u64::from(self.initial);
+        }
+        Self::ADD_AT - 2 + u64::from(self.ceiling - self.initial)
+    }
+
+    fn plan(base: u32, wanted: Option<u32>, start: Option<u32>, budget: u32, total: u32) -> Self {
+        if let Some(size) = start {
+            // The extension is an address range. Each request for real pages
+            // must pass the live Linux headroom check independently.
+            let max_extension = (guesthouse_daemon::guest_memory::window_base() >> 30)
+                .saturating_sub(Self::ADD_AT)
+                .min(u64::from(u32::MAX)) as u32;
+            let initial = size.min(base).min(budget).max(crate::machine::MIN_RAM_GIB);
+            let ceiling = wanted
+                .unwrap_or(base)
+                .max(base)
+                .min(total)
+                .min(initial.saturating_add(max_extension))
+                .max(initial);
+            return Self { initial, ceiling };
+        }
+        let ceiling = demand_ceiling(base, wanted, budget);
+        Self { initial: ceiling, ceiling }
+    }
+}
+
+#[test]
+fn windows_starts_small_and_gpu_offsets_follow_the_q35_hole() {
+    let plan = DynamicRam::plan(8, Some(u32::MAX), Some(8), 8, 16);
+    assert_eq!((plan.initial, plan.ceiling, plan.file_gib()), (8, 16, 38));
+    let constrained = DynamicRam::plan(8, Some(48), Some(8), 6, 16);
+    assert_eq!((constrained.initial, constrained.ceiling), (6, 16));
+    let full = DynamicRam::plan(24, Some(48), None, 52, 94);
+    assert_eq!((full.initial, full.ceiling, full.file_gib()), (48, 48, 48));
+    let low = DynamicRam::plan(24, Some(48), Some(8), 52, 94);
+    assert_eq!(low.initial, 8);
+    assert_eq!(guesthouse_daemon::guest_memory::ram_offset(DynamicRam::ADD_AT << 30), Some(30 << 30));
+    assert_eq!(low.file_gib(), 30 + u64::from(low.ceiling - 8));
+}
+
+// A larger range is optional. A low estimate cannot increase the configured
+// baseline, and the ordinary startup capacity check still covers that baseline.
+fn demand_ceiling(base: u32, wanted: Option<u32>, budget: u32) -> u32 {
+    base.max(wanted.unwrap_or(base).min(budget))
+}
+
+#[test]
+fn an_elastic_ceiling_respects_the_request_and_the_host() {
+    assert_eq!(demand_ceiling(24, None, 70), 24);
+    assert_eq!(demand_ceiling(24, Some(48), 54), 48);
+    assert_eq!(demand_ceiling(24, Some(48), 39), 39);
+    assert_eq!(demand_ceiling(24, Some(u32::MAX), 54), 54);
+    assert_eq!(demand_ceiling(24, Some(48), 19), 24);
 }
 
 impl VmPlan {
@@ -303,6 +411,10 @@ impl VmPlan {
         let mac = card_address(context, machine, &boot);
         let shape = machine.system_drive.as_ref().map(|drive| crate::system_drive::Shape::of(context, drive));
         let plugin_ports = plugin_ports::plugin_ports_for(context, machine, &boot);
+        // Decide once, before constructing either backend. Recomputing on a
+        // later MemAvailable sample could give the daemon a shorter RAM file
+        // than the address range QEMU exposes to Windows.
+        let dynamic_memory = if boot == Boot::Gpu { DynamicRam::for_machine(context, machine) } else { None };
         Self {
             boot,
             slot,
@@ -317,7 +429,7 @@ impl VmPlan {
                 .then(remote_view_forward::free_loopback_udp_port)
                 .flatten(),
             cores: machine.cores,
-            ram: format!("{}G", machine.ram_gib),
+            ram: format!("{}G", dynamic_memory.map_or(machine.ram_gib, |layout| layout.initial)),
             // Its device takes any size, where the VGA only has the firmware's.
             screen: if machine.macos() || machine.android() {
                 machine.screen.clone()
@@ -376,6 +488,7 @@ impl VmPlan {
             throwaway: None,
             backing_files: machine.backing_files.clone(),
             plugin_ports,
+            dynamic_memory,
             run_folder,
         }
     }

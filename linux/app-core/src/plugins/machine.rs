@@ -98,6 +98,91 @@ pub struct Runnable {
     pub folder_sha256: String,
 }
 
+// The initial working set should fit beside the desktop even if Windows
+// touches all of it. Current headroom can lower this estimate.
+fn automatic_start(total: u32) -> u32 {
+    (total / 2).clamp(crate::machine::MIN_RAM_GIB, 16)
+}
+
+#[test]
+fn startup_scales_with_the_pc() {
+    assert_eq!(automatic_start(12), 6);
+    assert_eq!(automatic_start(16), 8);
+    assert_eq!(automatic_start(24), 12);
+    assert_eq!(automatic_start(96), 16);
+}
+
+impl Runnable {
+    /// A controller can own both choices. Older packages with "Configured"
+    /// or "Full ceiling" defaults keep their original consent and behavior.
+    pub(crate) fn manages_start(&self) -> bool {
+        ["startup_memory", "memory_ceiling"].iter().all(|key| {
+            self.entry.manifest.setting(key).is_some_and(|s| {
+                s.kind == guesthouse_plugins_core::SettingKind::Choice
+                    && s.scope == Scope::Machine
+                    && s.default == SettingValue::Text("Automatic".into())
+            })
+        })
+    }
+
+    /// A higher ceiling is an independent choice on this machine. A setting
+    /// with an unexpected schema or a plugin update must never opt a user in.
+    pub(crate) fn elastic_limit(&self) -> Option<u32> {
+        let item = self.entry.manifest.setting("memory_ceiling")?;
+        if item.kind != guesthouse_plugins_core::SettingKind::Choice
+            || item.scope != Scope::Machine
+            || (!self.manages_start() && item.default != SettingValue::Text("Configured".into()))
+        {
+            return None;
+        }
+        let SettingValue::Text(value) = self.settings.get("memory_ceiling")? else { return None };
+        match value.as_str() {
+            // Keep automatic growth within the tested range, even on large PCs.
+            "Automatic" if self.manages_start() => Some(48),
+            "32 GiB" => Some(32),
+            "48 GiB" => Some(48),
+            "Host budget" => Some(u32::MAX),
+            _ => None,
+        }
+    }
+
+    /// Only an explicit machine choice may change what Windows sees at startup.
+    pub(crate) fn startup_memory(&self, total: u32) -> Option<u32> {
+        let setting = self.entry.manifest.setting("startup_memory")?;
+        if setting.kind != guesthouse_plugins_core::SettingKind::Choice
+            || setting.scope != Scope::Machine
+            || (!self.manages_start() && setting.default != SettingValue::Text("Full ceiling".into()))
+        {
+            return None;
+        }
+        match self.settings.get("startup_memory")? {
+            SettingValue::Text(value) if value == "Automatic" => Some(automatic_start(total)),
+            // Full is an explicit compatibility choice. With no explicit
+            // ceiling, never materialize the entire automatic address range.
+            SettingValue::Text(value) if value == "Full ceiling" && self.manages_start() => {
+                Some(match self.settings.get("memory_ceiling") {
+                    Some(SettingValue::Text(s)) if s == "Automatic" => automatic_start(total),
+                    _ => self.elastic_limit().unwrap_or_else(|| automatic_start(total)),
+                })
+            }
+            SettingValue::Text(value) if value == "8 GiB" => Some(8),
+            SettingValue::Text(value) if value == "16 GiB" => Some(16),
+            _ => None,
+        }
+    }
+
+    /// A machine-local, off-by-default switch in a consenting plugin.
+    pub(crate) fn dynamic_memory(&self) -> bool {
+        self.granted.contains(&Capability::AdjustMemory)
+            && self.entry.manifest.setting("dynamic_memory").is_some_and(|setting| {
+                setting.scope == Scope::Machine
+                    && setting.kind == guesthouse_plugins_core::SettingKind::Toggle
+                    && setting.default == SettingValue::Toggle(false)
+            })
+            && self.settings.get("dynamic_memory") == Some(&SettingValue::Toggle(true))
+    }
+}
+
 /// What a running machine runs here, by the files as they are: each plugin it has on with a program of
 /// its own or one the user starts. One that only has a payload for the guest has nothing to run here.
 pub fn runnable(context: &Context, machine: &Machine) -> Vec<Runnable> {

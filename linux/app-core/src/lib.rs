@@ -84,6 +84,7 @@ pub mod plugins;
 pub mod process_stat;
 pub mod processes;
 pub mod profile;
+mod ram_pool;
 pub mod random;
 pub mod recipe;
 pub mod remote_access;

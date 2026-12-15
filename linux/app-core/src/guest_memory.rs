@@ -3,7 +3,7 @@
 //!
 //! RAM fills as the guest touches it, so without a claim a VM could pass every check and run the PC
 //! out of memory later, when the GPU has pinned what it has and nothing can be swapped to make room.
-//! All of it is claimed now instead, which takes about a second for 16 GiB, and a VM either has it or
+//! The default path claims all of it now, which takes about a second for 16 GiB, and a VM either has it or
 //! doesn't start. The window is only sized: it fills as far as the guest's locked allocations go.
 //!
 //! The claim goes through a mapping that asks for huge pages, where the host gives them to shared
@@ -67,7 +67,21 @@ impl GuestMemory {
         Ok(memory)
     }
 
-    /// Makes both at their sizes and claims nothing, for a test.
+    /// Give Windows a stable physical address range, while Linux allocates
+    /// the underlying pages on first touch. The daemon and QEMU must see the
+    /// same file and offset for every page, including pages used by the GPU.
+    /// This skips prefaulting only. Startup still checks capacity and seals
+    /// both lengths so a later resize cannot invalidate a live mapping.
+    pub fn on_demand(context: &Context, slot: Slot, ram_bytes: u64, file_bytes: u64) -> Result<Self> {
+        if let Some(short) = fits_now(context, ram_bytes) {
+            return Err(Failure(short));
+        }
+        let memory = Self::sized(context, slot, file_bytes)?;
+        memory.seal()?;
+        Ok(memory)
+    }
+
+    /// Makes both at their sizes without touching pages or adding seals.
     pub fn sized(_context: &Context, slot: Slot, ram_bytes: u64) -> Result<Self> {
         Ok(Self { window: part(Part::Window, slot, WINDOW_BYTES)?, ram: part(Part::Ram, slot, ram_bytes)? })
     }
@@ -105,6 +119,29 @@ mod tests {
     use std::process::Stdio;
 
     const KIB: u64 = 1024;
+
+    #[test]
+    fn demand_backing_is_sparse_sealed_and_still_checks_capacity() {
+        use std::os::unix::fs::FileExt;
+        let scratch = Scratch::new();
+        let context = context_with_free(&scratch, 70 * KIB * KIB);
+        let memory = GuestMemory::on_demand(&context, slots::first(), 48 * GIB, 48 * GIB).unwrap();
+        let ram = std::fs::File::from(memory.ram);
+        assert_eq!(ram.metadata().unwrap().len(), 48 * GIB);
+        assert_eq!(ram.metadata().unwrap().blocks(), 0);
+        // Touch the first guest page and one beyond a 24 GiB working set.
+        ram.write_all_at(&[42], 0).unwrap();
+        ram.write_all_at(&[99], 25 * GIB).unwrap();
+        let used = ram.metadata().unwrap().blocks() * 512;
+        assert!(used > 0 && used < GIB);
+        let mut buf = [0];
+        ram.read_exact_at(&mut buf, 25 * GIB).unwrap();
+        assert_eq!(buf, [99]);
+        assert!(ram.set_len(24 * GIB).is_err());
+        assert!(ram.set_len(49 * GIB).is_err());
+        let low = context_with_free(&scratch, 30 * KIB * KIB);
+        assert!(GuestMemory::on_demand(&low, slots::first(), 48 * GIB, 48 * GIB).is_err());
+    }
 
     fn context_with_free(scratch: &Scratch, kib: u64) -> Context {
         let mut context = scratch_context(scratch);

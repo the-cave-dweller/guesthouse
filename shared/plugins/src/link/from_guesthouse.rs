@@ -92,6 +92,40 @@ pub struct UsbDevice {
     pub attached: bool,
 }
 
+/// Measured guest memory, in MiB. A request to change it takes effect asynchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryStatus {
+    /// Address range presented at boot, before hardware reservations.
+    pub maximum: u32,
+    /// Actual startup budget for this instance.
+    /// Optional space above it can be returned first.
+    pub baseline: u32,
+    /// Some guests can return pages but decline additional physical memory.
+    /// The effective maximum then stops at the largest confirmed budget.
+    pub growth_limited: bool,
+    /// Memory actually offered at boot, before any incremental growth.
+    pub initial: u32,
+    /// Lowest permitted driver budget for this boot.
+    pub minimum: u32,
+    /// Acknowledged by the guest driver. Resident pages can differ.
+    pub actual: u32,
+    /// Windows' estimate of available memory inside that budget.
+    pub available: u32,
+    /// Linux MemAvailable, excluding swap, and the allowance for new work.
+    pub linux_available: u32,
+    pub linux_margin: u32,
+    /// Additional MiB this controller may request after pending peer loans.
+    pub growth_room: u32,
+    /// Other slots currently reporting memory pressure.
+    pub waiting_guests: u32,
+    /// Commit charge from the same driver sample as available, if supported.
+    /// Commit can exceed installed RAM when Windows has a page file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed: Option<u32>,
+    /// Windows recently reported page output or high commit pressure.
+    pub paging: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answer {
     /// The `id` of the request it answers.
@@ -105,6 +139,7 @@ pub struct Answer {
     pub port: Option<u16>,
     /// Only an answer to `usb-list` has them.
     pub devices: Option<Vec<UsbDevice>>,
+    pub memory: Option<MemoryStatus>,
 }
 
 impl Answer {
@@ -126,6 +161,9 @@ impl Answer {
         }
         if let Some(port) = self.port {
             value["port"] = json!(port);
+        }
+        if let Some(memory) = self.memory {
+            value["memory"] = json!(memory);
         }
         if let Some(devices) = &self.devices {
             value["devices"] = json!(devices);
@@ -212,6 +250,8 @@ struct RawAnswer {
     port: Option<u16>,
     #[serde(default)]
     devices: Option<Vec<UsbDevice>>,
+    #[serde(default)]
+    memory: Option<MemoryStatus>,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +299,7 @@ pub fn parse_guesthouse_packet(packet: &[u8]) -> Result<GuesthouseMessage, LinkP
                 fds: answer.fds,
                 port: answer.port,
                 devices: answer.devices,
+                memory: answer.memory,
             })
         }
         "event" => {

@@ -152,7 +152,19 @@ fn card_start_problems(context: &Context, machine: &Machine) -> Vec<String> {
 
 /// What this machine's start is judged on, read from this PC in the order the checks were made.
 fn start_facts(context: &Context, machine: &Machine) -> Result<StartFacts> {
-    let settings_problems = machine.problems(max_vram_gib_for(context, machine));
+    let mut settings_problems = machine.problems(max_vram_gib_for(context, machine));
+    let dynamic = crate::vm_args::DynamicRam::for_machine(context, machine);
+    if let Some(layout) = dynamic {
+        // A rejected dynamic boot must not retry with manual RAM or swap.
+        // Check again just before creating the RAM file in case Linux got busy.
+        let room = crate::host::demand_budget(context, machine);
+        if room < layout.initial {
+            settings_problems.push(format!(
+                "Dynamic RAM needs {} GiB for Windows. Only {room} GiB fit beside Linux and the GPU. Free memory or use a PC with more RAM. The manual setting stays saved.",
+                layout.initial
+            ));
+        }
+    }
     let missing = |path: &String| !path.is_empty() && !Path::new(path).exists();
     let extra = machine.extra_disks.iter().map(|disk| &disk.path);
     let image = machine.system_drive.is_none().then_some(&machine.disk);
@@ -203,7 +215,10 @@ fn start_facts(context: &Context, machine: &Machine) -> Result<StartFacts> {
     let shared = SharedFacts::read(context, machine)?;
     let network_problems = network_start_problems(context, machine, &others);
     Ok(StartFacts {
-        machine: facts_of(machine),
+        machine: MachineFacts {
+            ram_gib: dynamic.map_or(machine.ram_gib, |plan| plan.initial),
+            ..facts_of(machine)
+        },
         settings_problems,
         missing_files,
         missing_disc,

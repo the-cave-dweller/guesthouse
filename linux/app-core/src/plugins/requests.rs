@@ -43,6 +43,10 @@ impl Host<'_> {
         let done = match request {
             Request::WatchScreen => return self.watch_screen(id, asked),
             Request::MoveVcpus { to } => self.move_vcpus(to).map(|()| Answer::done(asked)),
+            Request::MemoryStatus => {
+                self.memory_status(id).map(|memory| Answer { memory: Some(memory), ..Answer::done(asked) })
+            }
+            Request::MemoryTarget { mib } => self.memory_target(id, *mib).map(|()| Answer::done(asked)),
             Request::UsbList => {
                 self.usb_list(id).map(|devices| Answer { devices: Some(devices), ..Answer::done(asked) })
             }

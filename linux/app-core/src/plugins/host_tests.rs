@@ -589,3 +589,280 @@ fn a_plugin_opens_the_machines_screen_on_the_monitor_it_names() {
     assert_eq!(fs::read_to_string(&said).unwrap(), "win --fullscreen --output DP-1\n");
     host.end();
 }
+
+#[test]
+fn memory_requires_a_separate_grant_and_an_explicit_switch_for_the_next_boot() {
+    use crate::monitor::stand_in::RecordingMonitor;
+    use crate::slots;
+    use crate::vm_args::{Boot, VmPlan};
+    let scratch = Scratch::new();
+    let mut context = context(&scratch);
+    let monitor = Arc::new(RecordingMonitor::default());
+    context.monitor = monitor.clone();
+    let mut machine = running_machine(&context);
+    machine.ram_gib = 24;
+    let plan = || VmPlan::new(&context, &machine, Boot::Gpu, slots::first(), 0).qemu_arguments();
+    let before = plan();
+    let setting = "[[setting]]\nkey = \"dynamic_memory\"\nkind = \"toggle\"\nlabel = \"Dynamic memory\"\ndefault = false\n";
+    agreed(&context, &machine, &asking("cpu", "\"move-vcpus\"", setting), None, &scratch);
+    crate::plugins::set_setting(&context, &machine, "cpu", "dynamic_memory", "on").unwrap();
+    agreed(&context, &machine, &asking("memory", "\"adjust-memory\"", setting), None, &scratch);
+    assert_eq!(before, plan());
+    let mut host = Host::new(&context, machine.clone());
+    for name in ["cpu", "memory"] {
+        let plugin = linked(&mut host, &context, name);
+        plugin.send(&Request::MemoryStatus.packet(1), &[]).unwrap();
+        let (answer, _) = answered(&mut host, &plugin);
+        assert!(!answer.ok);
+        assert!(answer.error.contains(if name == "cpu" { "adjust-memory" } else { "dynamic memory" }));
+    }
+    host.end();
+    crate::plugins::set_setting(&context, &machine, "memory", "dynamic_memory", "on").unwrap();
+    let mut enabled = plan();
+    let device = enabled.iter().position(|s| s == "hv-balloon,status-report=on").unwrap();
+    assert_eq!(enabled[device - 1], "-device");
+    enabled.drain(device - 1..=device);
+    assert_eq!(enabled, before);
+    let mut host = Host::new(&context, machine);
+    let plugin = linked(&mut host, &context, "memory");
+    plugin.send(&Request::MemoryStatus.packet(2), &[]).unwrap();
+    assert!(!answered(&mut host, &plugin).0.ok);
+    monitor.set_answer(Some(
+        serde_json::json!({"return": {"base-memory":24u64<<30,"actual":24u64<<30,"available":10u64<<30}}),
+    ));
+    plugin.send(&Request::MemoryStatus.packet(3), &[]).unwrap();
+    let status = answered(&mut host, &plugin).0.memory.unwrap();
+    assert_eq!(
+        (status.maximum, status.minimum, status.actual, status.available),
+        (24576, 18432, 24576, 10240)
+    );
+    for mib in [0, 16384, 24577, 24064] {
+        // Even a valid target requires confirmation of the guest's visible total.
+        plugin.send(&Request::MemoryTarget { mib }.packet(4), &[]).unwrap();
+        assert!(!answered(&mut host, &plugin).0.ok);
+    }
+    assert!(monitor.asked().iter().all(|c| c.name != "balloon"));
+    host.end();
+}
+
+#[test]
+fn memory_restores_on_a_partial_change_in_visible_total_low_free_or_missing_lease() {
+    use crate::agent::{make_token, stand_in::ScriptedAgent};
+    use crate::monitor::stand_in::RecordingMonitor;
+    for cause in [
+        "changed",
+        "low",
+        "timeout",
+        "disabled",
+        "no reply",
+        "expanded",
+        "host pressure",
+        "paging",
+        "high commit",
+        "missing counters",
+    ] {
+        let scratch = Scratch::new();
+        let mut context = context(&scratch);
+        let monitor = Arc::new(RecordingMonitor::default());
+        context.monitor = monitor.clone();
+        let normal = if cause == "expanded" {
+            "51448385536\n10737418240\n0\n49"
+        } else {
+            "25678581760\r\n10737418240\r\n0\r\n49\r\n"
+        };
+        let base = if cause == "expanded" { 49152u64 } else { 24576 };
+        let second = match cause {
+            "changed" => "25678577664\n10737418240",
+            "low" => "25678581760\n4294967296",
+            "no reply" => "unavailable",
+            _ => normal,
+        };
+        let first = match cause {
+            "paging" => "25678581760\n10737418240\n64\n42",
+            "high commit" => "25678581760\n10737418240\n0\n85",
+            "missing counters" => "25678581760\n10737418240",
+            _ => normal,
+        };
+        context.agent = Arc::new(ScriptedAgent::answering(&[first, second]));
+        let mut machine = running_machine(&context);
+        machine.ram_gib = 24;
+        machine.save(&context).unwrap();
+        make_token(&context, &machine).unwrap();
+        let setting = "[[setting]]\nkey = \"dynamic_memory\"\nkind = \"toggle\"\nlabel = \"Dynamic memory\"\ndefault = false\n";
+        agreed(&context, &machine, &asking("memory", "\"adjust-memory\"", setting), None, &scratch);
+        let toggle =
+            |v| crate::plugins::set_setting(&context, &machine, "memory", "dynamic_memory", v).unwrap();
+        toggle("on");
+        let mut host = Host::new(&context, machine.clone());
+        let plugin = linked(&mut host, &context, "memory");
+        let actual = |mib: u64| {
+            monitor.set_answer(Some(serde_json::json!({
+                "return": {"base-memory":base<<20,"actual":mib<<20,"available":10u64<<30}
+            })))
+        };
+        actual(base);
+        plugin.send(&Request::MemoryTarget { mib: base as u32 - 512 }.packet(2), &[]).unwrap();
+        let answer = answered(&mut host, &plugin).0;
+        if matches!(cause, "paging" | "high commit" | "missing counters") {
+            assert!(!answer.ok && answer.error.contains("Reclaim paused"), "{cause} {}", answer.error);
+            assert!(monitor.asked().iter().all(|c| c.name != "balloon"));
+            host.end();
+            continue;
+        }
+        assert!(answer.ok, "{}", answer.error);
+        actual(base - 256);
+        plugin.send(&Request::MemoryStatus.packet(3), &[]).unwrap();
+        let answer = answered(&mut host, &plugin).0;
+        assert_eq!(answer.ok, !matches!(cause, "changed" | "no reply"), "{cause} {}", answer.error);
+        if cause == "host pressure" {
+            // While a game is taking Linux RAM, revocation cancels the
+            // remaining cut. Recovery can finish once there is room.
+            fs::write(&context.meminfo, "MemTotal: 67108864 kB\nMemAvailable: 1048576 kB\n").unwrap();
+            toggle("off");
+            context.clock.sleep(LOOK_EVERY);
+            host.turn(Duration::ZERO);
+            fs::write(&context.meminfo, "MemTotal: 67108864 kB\nMemAvailable: 33554432 kB\n").unwrap();
+            context.clock.sleep(Duration::from_secs(6));
+            host.turn(Duration::ZERO);
+        } else if cause == "disabled" {
+            toggle("off");
+            context.clock.sleep(LOOK_EVERY);
+            host.turn(Duration::ZERO);
+        } else if cause == "timeout" || cause == "expanded" {
+            context.clock.sleep(Duration::from_secs(26));
+            host.turn(Duration::ZERO);
+        }
+        let sent: Vec<_> = monitor
+            .asked()
+            .into_iter()
+            .filter(|c| c.name == "balloon")
+            .map(|c| c.arguments["value"].as_u64().unwrap() >> 20)
+            .collect();
+        if cause == "host pressure" {
+            assert_eq!(sent, [base - 512, base - 256, base]);
+        } else {
+            assert_eq!(sent, [base - 512, base], "{cause}");
+        }
+        host.end();
+    }
+}
+
+#[test]
+fn automatic_start_measures_the_current_desktop_on_the_same_pc() {
+    use crate::slots;
+    use crate::vm_args::{Boot, VmPlan};
+    let scratch = Scratch::new();
+    let mut context = context(&scratch);
+    context.ram_limit = Some(8);
+    let mut machine = running_machine(&context);
+    machine.ram_gib = 8;
+    let settings = r#"
+[[setting]]
+key = "dynamic_memory"
+kind = "toggle"
+label = "Dynamic memory"
+default = false
+[[setting]]
+key = "startup_memory"
+kind = "choice"
+label = "Startup size"
+choices = ["Full ceiling", "Automatic"]
+default = "Full ceiling"
+[[setting]]
+key = "memory_ceiling"
+kind = "choice"
+label = "Ceiling"
+choices = ["Configured", "Host budget"]
+default = "Configured"
+"#;
+    agreed(&context, &machine, &asking("memory", "\"adjust-memory\"", settings), None, &scratch);
+    for (key, value) in
+        [("dynamic_memory", "on"), ("startup_memory", "Automatic"), ("memory_ceiling", "Host budget")]
+    {
+        crate::plugins::set_setting(&context, &machine, "memory", key, value).unwrap();
+    }
+    for (free, expected) in [(12, 8), (10, 6), (8, 4)] {
+        context.meminfo =
+            scratch.write("pc", format!("MemTotal: 16777216 kB\nMemAvailable: {} kB\n", free << 20));
+        let plan = VmPlan::new(&context, &machine, Boot::Gpu, slots::first(), 0);
+        let layout = plan.dynamic_memory.unwrap();
+        assert_eq!((layout.initial, layout.ceiling), (expected, 16));
+    }
+}
+
+#[test]
+fn managed_start_ignores_manual_ram_and_turning_it_off_restores_it() {
+    use crate::slots;
+    use crate::vm_args::{Boot, VmPlan};
+    let scratch = Scratch::new();
+    let mut context = context(&scratch);
+    context.ram_limit = None;
+    let mut machine = running_machine(&context);
+    let settings = r#"
+[[setting]]
+key = "dynamic_memory"
+kind = "toggle"
+label = "Dynamic memory"
+default = false
+[[setting]]
+key = "startup_memory"
+kind = "choice"
+label = "Startup"
+choices = ["Automatic", "8 GiB", "16 GiB", "Full ceiling"]
+default = "Automatic"
+[[setting]]
+key = "memory_ceiling"
+kind = "choice"
+label = "Ceiling"
+choices = ["Automatic", "32 GiB", "48 GiB", "Host budget"]
+default = "Automatic"
+"#;
+    agreed(&context, &machine, &asking("managed", "\"adjust-memory\"", settings), None, &scratch);
+    for manual in [4, 24, 64] {
+        machine.ram_gib = manual;
+        let set = |ctx: &Context, key, value| {
+            crate::plugins::set_setting(ctx, &machine, "managed", key, value).unwrap();
+        };
+        let plan = |ctx: &Context| VmPlan::new(ctx, &machine, Boot::Gpu, slots::first(), 0);
+        set(&context, "dynamic_memory", "on");
+        for (total, free, boot, maximum) in [(16, 12, 8, 16), (16, 10, 6, 16), (96, 80, 16, 48)] {
+            context.meminfo = scratch
+                .write("host", format!("MemTotal: {} kB\nMemAvailable: {} kB\n", total << 20, free << 20));
+            let next = plan(&context);
+            assert!(next.qemu_arguments().iter().any(|v| v == "ICH9-LPC.disable_s4=1"));
+            let layout = next.dynamic_memory.unwrap();
+            assert_eq!((layout.initial, layout.ceiling), (boot, maximum));
+            assert_eq!(next.ram, format!("{boot}G"));
+        }
+        // An enabled setting cannot attach the loan device during setup.
+        // A setup boot and an incomplete machine each have their own guard.
+        let setup = Boot::Install { iso: "setup.iso".into(), answer: "answer.img".into() };
+        let installer = VmPlan::new(&context, &machine, setup, slots::first(), 0);
+        assert_eq!(installer.ram, format!("{manual}G"));
+        assert!(installer.dynamic_memory.is_none());
+        assert!(!installer.qemu_arguments().iter().any(|v| v.contains("disable_s4")));
+        let incomplete = crate::machine::Machine { installing: true, ..machine.clone() };
+        assert!(crate::vm_args::DynamicRam::for_machine(&context, &incomplete).is_none());
+
+        // Even a mostly empty 8 GiB PC cannot fit the guest, GPU and Linux
+        // floor. Never fall back to the saved manual amount or count swap.
+        let previous = context.meminfo.clone();
+        context.meminfo =
+            scratch.write("small", "MemTotal: 8388608 kB\nMemAvailable: 7340032 kB\nSwapFree: 33554432 kB\n");
+        assert_eq!(crate::host::demand_budget(&context, &machine), 0);
+        let refused = crate::start_checks::start_problems(&context, &machine).unwrap();
+        assert!(refused.iter().any(|s| s.contains("Dynamic RAM needs 4 GiB")), "{refused:?}");
+        context.meminfo = previous;
+        set(&context, "memory_ceiling", "32 GiB");
+        set(&context, "startup_memory", "Full ceiling");
+        let full = plan(&context).dynamic_memory.unwrap();
+        assert_eq!((full.initial, full.ceiling, full.file_gib()), (32, 32, 32));
+        set(&context, "startup_memory", "Automatic");
+        set(&context, "memory_ceiling", "Automatic");
+        set(&context, "dynamic_memory", "off");
+        assert!(plan(&context).dynamic_memory.is_none());
+        assert!(!plan(&context).qemu_arguments().iter().any(|v| v.contains("disable_s4")));
+        assert_eq!(plan(&context).ram, format!("{manual}G"));
+        assert_eq!(machine.ram_gib, manual);
+    }
+}

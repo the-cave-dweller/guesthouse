@@ -119,7 +119,10 @@ impl VmPlan {
             "-smp",
             &self.smp(),
             "-m",
-            &self.ram,
+            &match self.dynamic_memory {
+                Some(m) if m.initial < m.ceiling => format!("{}G,slots=32,maxmem={}G", m.initial, m.ceiling),
+                _ => self.ram.clone(),
+            },
         ]);
         arguments.extend(self.firmware_drives());
         arguments.extend(words(&[
@@ -274,6 +277,33 @@ impl VmPlan {
                 self.render_identity.qemu_properties()
             ),
         ]));
+        if let Some(m) = self.dynamic_memory {
+            if m.initial < m.ceiling {
+                // Keep both backends on the one sealed file inherited by
+                // the GPU daemon. A second anonymous file would make DMA
+                // read different bytes from the ones Windows wrote.
+                // Windows checks the firmware's S4 advertisement when
+                // negotiating hot-add. Turning hibernation off in the guest
+                // alone still leaves the ACPI state visible. Scope the change
+                // to incremental q35 boots so manual and installer boots keep
+                // their usual power states.
+                arguments.extend(words(&["-global", "ICH9-LPC.disable_s4=1"]));
+                let at = super::DynamicRam::ADD_AT;
+                arguments.extend(words(&[
+                    "-object",
+                    &format!(
+                        "memory-backend-file,id=more,size={}G,mem-path={},offset={}G,share=on,align=2M",
+                        m.ceiling - m.initial,
+                        self.memory_path(Part::Ram).display(),
+                        at - 2
+                    ),
+                    "-device",
+                    &format!("hv-balloon,id=loans,status-report=on,memdev=more,addr={}", at << 30),
+                ]));
+            } else {
+                arguments.extend(words(&["-device", "hv-balloon,status-report=on"]));
+            }
+        }
         arguments
     }
 

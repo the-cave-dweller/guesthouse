@@ -252,7 +252,10 @@ fn pin(context: &Context, machine: &Machine, plan: &mut VmPlan) {
 /// still short after that, the start says so.
 fn wait_for_memory(task: &Task) {
     let end = task.now() + MEMORY_WAIT;
-    let ram = u64::from(task.machine_this_run().ram_gib) * GIB;
+    let machine = task.machine_this_run();
+    let initial = crate::vm_args::DynamicRam::for_machine(task.context, &machine)
+        .map_or(machine.ram_gib, |plan| plan.initial);
+    let ram = u64::from(initial) * GIB;
     while fits_now(task.context, ram).is_some() && task.now() < end {
         task.sleep(KEY_POLL);
     }
@@ -282,6 +285,9 @@ pub fn start(task: &mut Task) -> Result<()> {
         return Err(Failure(problem));
     }
     if machine.has_gpu()
+        // Dynamic starts already fit their working set to Linux. Applying
+        // the manual fallback here would also show a spurious shortfall.
+        && crate::vm_args::DynamicRam::for_machine(task.context, &machine).is_none()
         && let Some(short) = fits_now(task.context, u64::from(machine.ram_gib) * GIB)
     {
         // Less than it wants is better than not starting at all.
@@ -647,7 +653,10 @@ fn turn_off_after_failed_start(task: &mut Task) {
 /// Starts what has just been installed, if it fits. An install that worked is good news, and a full
 /// PC doesn't change that: the machine stays Off with Start ready.
 pub(super) fn start_if_there_is_room(task: &mut Task, what: &str) -> Result<()> {
-    let wanted = u64::from(task.machine.ram_gib);
+    let wanted = u64::from(
+        crate::vm_args::DynamicRam::for_machine(task.context, &task.machine)
+            .map_or(task.machine.ram_gib, |plan| plan.initial),
+    );
     let limit = ram_limit_for(task.context, &task.machine)?;
     let started = if wanted > limit { Err(Failure::new("")) } else { start(task) };
     match started {

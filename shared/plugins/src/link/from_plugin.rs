@@ -39,7 +39,11 @@ pub enum Request {
     MoveVcpus {
         to: String,
     },
-    /// The devices plugged in that the manifest's list matches.
+    /// The guest memory reported by the host, in MiB.
+    MemoryStatus,
+    MemoryTarget {
+        mib: u32,
+    },
     UsbList,
     UsbAttach {
         device: String,
@@ -62,6 +66,8 @@ impl Request {
             Self::WatchScreen => "watch-screen",
             Self::GuestPort { .. } => "guest-port",
             Self::MoveVcpus { .. } => "move-vcpus",
+            Self::MemoryStatus => "memory-status",
+            Self::MemoryTarget { .. } => "memory-target",
             Self::UsbList => "usb-list",
             Self::UsbAttach { .. } => "usb-attach",
             Self::UsbDetach { .. } => "usb-detach",
@@ -76,6 +82,7 @@ impl Request {
             Self::WatchScreen => Capability::WatchScreen,
             Self::GuestPort { .. } => Capability::GuestPort,
             Self::MoveVcpus { .. } => Capability::MoveVcpus,
+            Self::MemoryStatus | Self::MemoryTarget { .. } => Capability::AdjustMemory,
             Self::UsbList | Self::UsbAttach { .. } | Self::UsbDetach { .. } => Capability::UsbDevices,
             Self::ShowScreen { .. } => Capability::ShowScreen,
         }
@@ -85,7 +92,8 @@ impl Request {
         let t = self.kind();
         let value = match self {
             Self::Subscribe { kinds } => json!({"t": t, "id": id, "kinds": kinds}),
-            Self::WatchScreen | Self::UsbList => json!({"t": t, "id": id}),
+            Self::MemoryTarget { mib } => json!({"t": t, "id": id, "mib": mib}),
+            Self::WatchScreen | Self::UsbList | Self::MemoryStatus => json!({"t": t, "id": id}),
             Self::GuestPort { name } => json!({"t": t, "id": id, "name": name}),
             Self::MoveVcpus { to } => json!({"t": t, "id": id, "to": to}),
             Self::UsbAttach { device } | Self::UsbDetach { device } => {
@@ -155,6 +163,11 @@ struct RawTo {
 }
 
 #[derive(Deserialize)]
+struct RawMemory {
+    mib: u32,
+}
+
+#[derive(Deserialize)]
 struct RawDevice {
     device: String,
 }
@@ -207,6 +220,8 @@ pub fn parse_plugin_packet(packet: &[u8]) -> Result<PluginMessage, LinkProblem> 
         "watch-screen" => Request::WatchScreen,
         "guest-port" => Request::GuestPort { name: word(k, "name", read::<RawName>(k, value)?.name)? },
         "move-vcpus" => Request::MoveVcpus { to: cpus(k, read::<RawTo>(k, value)?.to)? },
+        "memory-status" => Request::MemoryStatus,
+        "memory-target" => Request::MemoryTarget { mib: read::<RawMemory>(k, value)?.mib },
         "usb-list" => Request::UsbList,
         "usb-attach" => {
             Request::UsbAttach { device: word(k, "device", read::<RawDevice>(k, value)?.device)? }

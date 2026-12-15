@@ -47,7 +47,12 @@ fn plan(context: &Context, machine: &Machine) -> Result<VmPlan> {
             )));
         }
     };
-    let plan = plan_for(context, machine, boot);
+    let mut plan = plan_for(context, machine, boot);
+    // An external launch has neither the supervised memory controller nor
+    // its sealed, padded GPU file. Keep the ordinary Hardware assignment.
+    if plan.dynamic_memory.take().is_some() {
+        plan.ram = format!("{}G", machine.ram_gib);
+    }
     // A disk made around some partitions is served by the app's helper, over a socket only a QEMU the app
     // starts is handed.
     if let Some(drive) = plan.opened_drives().into_iter().find(|drive| !drive.partitions.is_empty()) {

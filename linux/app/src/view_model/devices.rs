@@ -164,6 +164,14 @@ fn processor(machine: &Machine, status: &Status, facts: Option<&DevicesFacts>) -
             None => ram.subtitle = said.trim_end_matches('.').to_owned(),
         }
     }
+    if facts.is_some_and(|f| f.dynamic_ram) {
+        ram.value = "Dynamic".into();
+        ram.subtitle = format!("Managed by plugin · {} GiB saved for manual mode", machine.ram_gib);
+        ram.info =
+            "Turn off dynamic memory and fully shut down and start Windows to use the manual setting.".into();
+        ram.can_less = false;
+        ram.can_more = false;
+    }
     let vcache = facts.map(|facts| facts.vcache.clone()).unwrap_or_default();
     let said = vcache_said(&vcache, facts.and_then(|facts| facts.one_l3_mib));
     let pin = switch(

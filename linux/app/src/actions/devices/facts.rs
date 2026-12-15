@@ -21,6 +21,7 @@ pub struct DevicesFacts {
     pub host_cores: u32,
     pub least_cores: u32,
     pub most_cores: u32,
+    pub dynamic_ram: bool,
     pub least_ram: u32,
     pub most_ram: u32,
     /// What the performance profiles are worked out from.
@@ -63,6 +64,7 @@ impl DevicesFacts {
             host_cores: 16,
             least_cores: 2,
             most_cores: 16,
+            dynamic_ram: false,
             least_ram: 4,
             most_ram: 64,
             pc: profile::Pc {
@@ -96,6 +98,7 @@ pub fn read(context: &Context, machine: &Machine) -> DevicesFacts {
         host_cores: physical_cores(&context.cpus),
         least_cores,
         most_cores,
+        dynamic_ram: guesthouse_app_core::vm_args::DynamicRam::for_machine(context, machine).is_some(),
         least_ram: u32::try_from(ram.lower).unwrap_or(u32::MAX),
         // What it has stays, so a setting that no longer fits isn't changed behind the user's back.
         most_ram: u32::try_from(ram.upper.max(wanted)).unwrap_or(u32::MAX),

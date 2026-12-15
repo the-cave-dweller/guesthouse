@@ -24,6 +24,8 @@ fn requests() -> Vec<Request> {
         Request::UsbDetach { device: "usb-2-9".into() },
         Request::ShowScreen { fullscreen: true, output: Some("DP-1".into()) },
         Request::ShowScreen { fullscreen: false, output: None },
+        Request::MemoryStatus,
+        Request::MemoryTarget { mib: 24064 },
     ]
 }
 
@@ -56,6 +58,24 @@ fn guesthouse_messages() -> Vec<(&'static str, Vec<u8>, GuesthouseMessage)> {
         Answer { port: Some(40123), ..Answer::done(3) },
         Answer { devices: Some(devices), ..Answer::done(5) },
         Answer::refused(4, "The plugin wasn't granted move-vcpus."),
+        Answer {
+            memory: Some(MemoryStatus {
+                maximum: 24576,
+                baseline: 24576,
+                initial: 24576,
+                growth_limited: false,
+                linux_available: 21504,
+                linux_margin: 8192,
+                growth_room: 4096,
+                waiting_guests: 1,
+                committed: None,
+                paging: false,
+                minimum: 18432,
+                actual: 24064,
+                available: 8192,
+            }),
+            ..Answer::done(11)
+        },
     ];
     let stopped = Event { kind: EventKind::Stopped, reason: Some("Windows shut down.".into()) };
     let started = Event { kind: EventKind::StartFinished, reason: None };
@@ -111,7 +131,9 @@ fn each_request_needs_its_capability() {
             "usb-devices",
             "usb-devices",
             "show-screen",
-            "show-screen"
+            "show-screen",
+            "adjust-memory",
+            "adjust-memory"
         ]
     );
     assert!(EventKind::ALL.iter().all(|kind| EventKind::from_word(kind.word()) == Some(*kind)));

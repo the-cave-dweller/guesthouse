@@ -66,6 +66,41 @@ fn row(fact: &PluginFact, free: bool) -> NoteVm<DevicesAction> {
     }
 }
 
+// The recommendation is for both desktops combined. A language or a size
+// change must never alter the switch, the grant, or the machine's saved RAM.
+fn memory_note(mib: u64, spanish: bool) -> String {
+    let detected = match (mib, spanish) {
+        (0, true) => "RAM del equipo desconocida".to_owned(),
+        (0, false) => "Host RAM unknown".to_owned(),
+        (_, true) => format!("Linux detecta {:.1} GiB", mib as f64 / 1024.0),
+        (_, false) => format!("Linux detects {:.1} GiB", mib as f64 / 1024.0),
+    };
+    if spanish {
+        format!(
+            "Aviso · Para trabajo ligero se recomiendan al menos 16 GiB en el equipo. {detected}. Los juegos pueden necesitar más."
+        )
+    } else {
+        format!(
+            "Warning · At least 16 GiB of host RAM recommended for light work. {detected}. Games may need more."
+        )
+    }
+}
+
+fn spanish_ui() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
+        .is_some_and(|value| value.split(['_', '-', '.']).next() == Some("es"))
+}
+
+#[test]
+fn memory_recommendation_is_about_the_host() {
+    assert!(memory_note(8192, true).contains("8.0 GiB"));
+    assert!(memory_note(16384, false).contains("16 GiB of host RAM"));
+    assert!(!memory_note(0, false).contains("0.0 GiB"));
+}
+
 /// The row of a plugin's setting, the card's `n`th, with its value on this machine, or what is typed in
 /// its field.
 fn setting_row(
@@ -77,7 +112,13 @@ fn setting_row(
     free: bool,
 ) -> DevicesRow {
     let title = setting.label.clone();
+    let memory = setting.key == "dynamic_memory"
+        && setting.kind == SettingKind::Toggle
+        && fact.on.entry.manifest.capabilities().contains(&guesthouse_plugins_core::Capability::AdjustMemory);
     let subtitle = match setting.scope {
+        Scope::Machine if memory => {
+            memory_note(state.facts.as_ref().map_or(0, |f| f.host_ram_mib), spanish_ui())
+        }
         Scope::Machine => "For this machine".to_owned(),
         Scope::App => "For every machine".to_owned(),
     };
@@ -105,7 +146,13 @@ fn setting_row(
             key: DevicesSwitch::PluginSetting(n),
             title,
             subtitle,
-            info: String::new(),
+            info: if !memory {
+                String::new()
+            } else if spanish_ui() {
+                "Se aplica al apagar e iniciar Windows. El tamaño manual queda guardado para cuando desactives la función. El crecimiento depende del controlador de Windows.".into()
+            } else {
+                "Takes effect after shutdown and startup. Your manual size is saved for when you turn it off. Growth depends on the Windows driver.".into()
+            },
             on: *value == SettingValue::Toggle(true),
             can_edit: free,
         }),
@@ -279,16 +326,13 @@ pub fn card(
                     buttons: vec![button("Refresh", DevicesAction::LookAtUsb, free, false)],
                 }));
                 for row in &card.rows {
-                    match row {
-                        DevicesRow::Note(note) => {
-                            let mut device = note.clone();
-                            device.id.insert_str(0, "plugin-");
-                            for button in &mut device.buttons {
-                                button.enabled &= free;
-                            }
-                            rows.push(DevicesRow::Note(device));
+                    if let DevicesRow::Note(note) = row {
+                        let mut device = note.clone();
+                        device.id.insert_str(0, "plugin-");
+                        for button in &mut device.buttons {
+                            button.enabled &= free;
                         }
-                        _ => {}
+                        rows.push(DevicesRow::Note(device));
                     }
                 }
             }
