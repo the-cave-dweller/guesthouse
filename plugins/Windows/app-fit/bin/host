@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Optional App Windows viewer for the local Linux build. One process per machine."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import subprocess
+
+PLUGIN = "app-fit"
+EVENTS = ["signed-in","nobody-signed-in","qemu-replaced","guest-restarting","stopping","stopped"]
+VIEWER = Path(__file__).resolve().with_name("guesthouse-screen")
+
+
+def safe_mode(settings):
+    return "stretch" if settings.get("fit") == "stretch" else "equivalent"
+
+
+def desktop_mode(settings):
+    return "adaptive" if settings.get("desktop")=="adaptive" else "linux"
+
+
+def viewer_for(machine, mode, desktop, native=False):
+    base = os.environ.get("GUESTHOUSE_PROGRAM","")
+    if not base or not Path(base).is_absolute() or not os.environ.get("WAYLAND_DISPLAY"):
+        return None, "Start the local build from its Wayland launcher."
+    env = {k:v for k,v in os.environ.items() if not k.startswith("GUESTHOUSE_PLUGIN")}
+    env.pop("GUESTHOUSE_MACHINE",None)
+    executable=VIEWER
+    if native:
+        executable=Path(base)/"guesthouse-screen"
+        if not executable.is_file() or executable.resolve()==VIEWER:
+            return None,"The Guesthouse viewer is unavailable. Open Apps to retry."
+        env.pop("GUESTHOUSE_APP_PRESENTATION",None)
+        env.pop("GUESTHOUSE_APP_DESKTOP",None)
+    else:
+        env["GUESTHOUSE_APP_PRESENTATION"]=mode
+        env["GUESTHOUSE_APP_DESKTOP"]=desktop
+    try:
+        # Respect the user's existing choice. Never enable App Windows, switch out of
+        # Show Screen, provision a guest agent, or attach input devices on our own.
+        result = subprocess.run([Path(base)/"guesthouse-vm", "show", machine, "--json"],
+                                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                check=True,timeout=4,env=env)
+        if json.loads(result.stdout).get("app-windows") != "on":
+            return None,"Enable App Windows for this machine first."
+        # The viewer takes the normal machine viewer lock and declines Show Screen.
+        return subprocess.Popen([executable,"--app-windows",machine],stdin=subprocess.DEVNULL,
+                                env=env), ("Starting the Guesthouse viewer." if native else "Starting the optional viewer.")
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None,"The optional viewer could not start. Keep the usual viewer."
+
+
+def screen_owner():
+    """Observe Guesthouse's existing viewer markers. The viewer checks its own lock again."""
+    notes = Path(os.environ["GUESTHOUSE_PLUGIN_SOCKET"]).parent.parent
+    if not notes.name.endswith("-notes"):
+        return None
+    run = notes.with_name(notes.name.removesuffix("-notes"))
+    for label, lock in (("screen",run/"screen-viewer.lock"), ("windows",notes/"app-windows-viewer.lock")):
+        try:
+            with lock.open("rb") as f:
+                fcntl.flock(f,fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            continue
+        except BlockingIOError:
+            return label
+        except OSError:
+            return "unknown"
+    return None
+
+
+def serve(link):
+    def say(t, **fields):
+        link.sendall(json.dumps(dict(t=t,**fields)).encode())
+
+    def status(level,text):
+        say("status",level=level,text=text)
+
+    def read():
+        data = link.recv(65537)
+        if not data or len(data)>65536:
+            raise EOFError
+        packet=json.loads(data)
+        if not isinstance(packet,dict):
+            raise ValueError
+        return packet
+
+    machine = os.environ.get("GUESTHOUSE_MACHINE","")
+    say("hello",v=1,plugin=PLUGIN)
+    h=read()
+    if (h.get("t")!="hello" or h.get("v")!=1 or h.get("plugin")!=PLUGIN or
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",machine) or
+            h["machine"].get("os")!="windows" or h["machine"].get("id")!=machine or
+            "events" not in h.get("granted",[])):
+        status("warn","This viewer requires the Windows machine's session events.")
+        return
+    mode=safe_mode(h["settings"])
+    desktop=desktop_mode(h["settings"])
+    native=False
+    say("subscribe",id=1,kinds=EVENTS)
+    child=None
+    ready=signed_in=attempted=False
+    waiting=None
+
+    def stop():
+        nonlocal child,ready,signed_in,attempted,waiting,native
+        native=False
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        child=None
+        ready=signed_in=attempted=False
+        waiting=None
+
+    def follow():
+        nonlocal child,ready,attempted,waiting,native
+        if not signed_in:
+            return
+        if child is not None:
+            code=child.poll()
+            if code is None:
+                if not ready:
+                    ready=True
+                    if native:
+                        status("warn","Using the Guesthouse viewer. Check the optional viewer for updates.")
+                    else:
+                        status("ok","Optional viewer is running.")
+                return
+            child=None
+            ready=False
+            if code!=0 and not native:
+                native=True
+                attempted=False
+                status("warn","Optional viewer unavailable. Trying the installed Guesthouse viewer.")
+            else:
+                status("warn","Viewer ended. Waiting for an available view.")
+        owner=screen_owner()
+        if owner:
+            if owner != waiting:
+                waiting=owner
+                status("ok","Close Show Screen to use app windows." if owner=="screen"
+                       else "Waiting for the current viewer to finish.")
+            attempted=False
+            return
+        if not attempted:
+            attempted=True
+            waiting=None
+            child,why=viewer_for(machine,mode,desktop,native)
+            status("ok" if child is not None else "warn",why)
+
+    try:
+        while True:
+            if not select.select([link],[],[],0.20 if waiting else 0.5)[0]:
+                follow()
+                continue
+            msg=read()
+            tag=msg["t"]
+            if tag=="revoked" or (tag=="answer" and not msg.get("ok")):
+                return
+            if tag=="settings":
+                mode=safe_mode(msg["settings"])
+                desktop=desktop_mode(msg["settings"])
+                status("ok","Window fit saved for the next viewer start.")
+            if tag!="event":
+                continue
+            kind=msg["kind"]
+            if kind in ("stopping","stopped"):
+                return
+            if kind in ("guest-restarting","qemu-replaced","nobody-signed-in"):
+                stop()
+            elif kind=="signed-in" and not signed_in:
+                signed_in=True
+                follow()
+    finally:
+        stop()
+
+
+def end(*_):
+    raise SystemExit(0)
+
+
+if __name__=="__main__":
+    signal.signal(signal.SIGTERM,end)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as conn:
+        conn.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            serve(conn)
+        except (EOFError,ConnectionResetError,BrokenPipeError):
+            pass

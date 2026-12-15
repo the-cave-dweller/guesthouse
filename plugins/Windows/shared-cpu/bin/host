@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Change only the current machine's vCPU affinity, through the plugin API."""
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess
+import time
+
+PLUGIN = "shared-cpu"
+AUTO = "Prefer 3D V-Cache"
+MODES = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+
+
+def topology(root=Path("/sys/devices/system/cpu")):
+    # Use the same L3 size criterion as the host. Count physical cores only
+    # once so two busy siblings do not look like spare physical capacity.
+    try:
+        sizes = {}
+        siblings = set()
+        groups = {}
+        for cpu in os.sched_getaffinity(0):
+            folder = root / f"cpu{cpu}"
+            sizes[cpu] = int((folder / "cache/index3/size").read_text().strip().removesuffix("K"))
+            groups[cpu] = (folder / "topology/thread_siblings_list").read_text().strip()
+        if len(set(sizes.values())) != 2:
+            return None
+        fast = {cpu for cpu, size in sizes.items() if size == max(sizes.values())}
+        siblings.update(groups[cpu] for cpu in fast)
+        return fast, len(siblings)
+    except (ValueError, OSError):
+        return None
+
+
+def counters():
+    sample = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        key, *fields = line.split()
+        if key.startswith("cpu") and key[3:].isdigit():
+            # Linux includes the guest counters in user and nice.
+            ticks = [int(n) for n in fields[:8]]
+            sample[int(key[3:])] = sum(ticks), sum(ticks) - ticks[3] - ticks[4]
+    return sample
+
+
+class Preference:
+    """Open up under pressure quickly. Require sustained headroom to narrow again."""
+    def __init__(self, layout):
+        self.layout = layout
+        self.previous = None
+        self.light = self.heavy = 0
+        self.mode = "Startup"
+
+    def sample(self, current):
+        previous, self.previous = self.previous, current
+        if previous is None or not self.layout:
+            return self.mode
+        fast, cores = self.layout
+        busy = {}
+        for cpu, (total, used) in current.items():
+            if cpu not in previous or total <= previous[cpu][0]:
+                continue
+            busy[cpu] = max(0, min(1, (used - previous[cpu][1]) / (total - previous[cpu][0])))
+        if not fast.issubset(busy) or not cores:
+            self.mode, self.light, self.heavy = "Startup", 0, 0
+            return self.mode
+        total_busy = sum(busy.values()) / cores
+        fast_busy = sum(busy[cpu] for cpu in fast) / cores
+        self.heavy = self.heavy + 1 if fast_busy >= 0.78 or total_busy >= 1.0 else 0
+        self.light = self.light + 1 if fast_busy < 0.4 and total_busy < 0.55 else 0
+        if self.heavy >= 2:
+            self.mode = "Startup"
+        elif self.light >= 8:
+            self.mode = "Cache only"
+        return self.mode
+
+
+def cpu_count(machine):
+    base = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if not machine or machine.startswith("-") or not base.is_absolute():
+        return None
+    try:
+        info = subprocess.check_output([base / "guesthouse-vm", "show", machine, "--json"],
+                                       timeout=4, stdin=subprocess.DEVNULL)
+        count = int(json.loads(info)["cores"])
+        return count if 0 < count <= 8192 else None
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def headroom():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return f" Linux has {int(line.split()[1]) / 1048576:.1f} GiB available."
+    except (OSError, ValueError, IndexError):
+        pass
+    return ""
+
+
+def run(link, machine):
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    def receive():
+        data = link.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        msg = json.loads(data)
+        if not isinstance(msg, dict):
+            raise ValueError
+        return msg
+
+    send("hello", v=1, plugin=PLUGIN)
+    h = receive()
+    target = h.get("machine", {})
+    if (h.get("t") != "hello" or h.get("v") != 1 or h.get("plugin") != PLUGIN
+            or not machine or target.get("os") != "windows" or target.get("id") != machine
+            or not {"events", "move-vcpus"}.issubset(h.get("granted", []))):
+        send("status", level="warn", text="Windows and both session and CPU permissions are required.")
+        return
+    send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
+    setting = h["settings"]["placement"]
+    policy = Preference(topology())
+    sample_at = 0.0
+    # The initial session already has its configured boot policy. Do not
+    # disturb a running user's manual placement just by enabling the plugin.
+    handled = "Startup"
+    count = None
+    ready = False
+    pending = None
+    serial = 1
+    next_move = report_at = 0.0
+    level, summary = "ok", "Following the initial CPU placement."
+    while setting in MODES or setting == AUTO:
+        now = time.monotonic()
+        if ready and setting == AUTO and now >= sample_at:
+            sample_at = now + 1
+            try:
+                if policy.layout:
+                    policy.sample(counters())
+                else:
+                    level, summary = "warn", "No distinct cache groups. Using startup placement."
+            except (OSError, ValueError, IndexError):
+                policy = Preference(None)
+        wanted = policy.mode if setting == AUTO else setting
+        if ready and pending is None and handled != wanted and now >= next_move:
+            serial += 1
+            pending = (serial, wanted, now + 10)
+            send("move-vcpus", id=serial, to=MODES[wanted])
+            next_move = now + 2.5
+        if pending and now >= pending[2]:
+            handled, pending = pending[1], None
+            level, summary, report_at = "warn", "The CPU request timed out. Check the current placement.", 0
+        if ready and now >= report_at and not pending:
+            prefix = f"{count} configured vCPUs. " if count else ""
+            send("status", level=level, text=prefix + summary + headroom())
+            report_at = now + 30
+        wake = None
+        if ready:
+            wake = pending[2] if pending else min(report_at, next_move if wanted != handled else report_at)
+            if setting == AUTO and policy.layout:
+                wake = min(wake, sample_at)
+            wake = max(0, wake - now)
+        if not select.select([link], [], [], wake)[0]:
+            continue
+        msg = receive()
+        t = msg.get("t")
+        if t == "revoked":
+            return
+        if t == "event":
+            kind = msg.get("kind")
+            if kind in ("stopping", "stopped"):
+                return
+            if kind == "qemu-replaced":
+                ready, pending, handled = False, None, "Startup"
+                policy = Preference(topology())
+                level, summary, report_at = "ok", "Following the initial CPU placement.", 0
+            elif kind == "start-finished" and not ready:
+                count = cpu_count(machine)
+                ready = True
+        elif t == "settings":
+            setting = msg["settings"]["placement"]
+            policy = Preference(topology())
+            sample_at = report_at = 0.0
+        elif t == "answer":
+            if msg.get("id") == 1 and msg.get("ok") is not True:
+                return
+            if pending and msg.get("id") == pending[0]:
+                handled, pending = pending[1], None
+                if msg.get("ok") is True:
+                    level, summary = "ok", f"Applied {handled} CPU placement."
+                else:
+                    level, summary = "warn", "Placement declined. Check the CPU groups on this PC."
+                report_at = 0
+
+
+if __name__ == "__main__":
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
+        link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            run(link, os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pass

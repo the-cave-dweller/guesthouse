@@ -1,0 +1,14 @@
+api = 1
+id = "shared-cpu"
+name = "CPU Sharing for Windows"
+description = "Show Linux memory headroom and choose where the running virtual CPUs can work. Startup restores Guesthouse's boot policy. Does not change RAM or CPU count."
+version = "0.1.0"
+run = "bin/host"
+capabilities = ["events", "move-vcpus"]
+
+[[setting]]
+key = "placement"
+kind = "choice"
+label = "CPU placement while running"
+choices = ["Startup", "Prefer 3D V-Cache", "Cache only", "Other cores"]
+default = "Startup"

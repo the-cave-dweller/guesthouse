@@ -1,0 +1,7 @@
+api = 1
+id = "session-status"
+name = "Windows Session Status"
+version = "1.0.0"
+description = "Show whether someone is signed in to Windows."
+run = "bin/host"
+capabilities = ["events"]

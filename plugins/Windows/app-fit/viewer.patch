@@ -1,0 +1,1856 @@
+diff --git a/linux/screen/src/app_windows/app_icon.rs b/linux/screen/src/app_windows/app_icon.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/app_icon.rs
+@@ -0,0 +1,119 @@
++//! App Windows can run in a private XDG profile. Deliver a window's own icon
++//! over Wayland even if the desktop cannot see that profile's launcher.
++use super::hub::AppWindowsHub;
++use super::view::ViewRole;
++use crate::wayland::shm_pool::ShmPool;
++use guesthouse_app_core::app_windows::launcher;
++use tiny_skia::Pixmap;
++use wayland_client::delegate_noop;
++use wayland_protocols::xdg::toplevel_icon::v1::client::{
++    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
++};
++
++delegate_noop!(AppWindowsHub: ignore XdgToplevelIconManagerV1);
++delegate_noop!(AppWindowsHub: ignore XdgToplevelIconV1);
++
++#[derive(Default)]
++pub(super) struct IconState {
++    app: Option<String>,
++    ready: bool,
++}
++
++impl IconState {
++    fn needs_image(&self, id: &str) -> bool {
++        !self.ready || self.app.as_deref() != Some(id)
++    }
++
++    fn changed(&mut self, id: &str, pixels: bool) -> bool {
++        if self.app.as_deref() == Some(id) && (self.ready || !pixels) {
++            return false;
++        }
++        self.app = Some(id.to_owned());
++        self.ready = pixels;
++        true
++    }
++}
++
++fn decode(bytes: &[u8]) -> Option<Pixmap> {
++    // Check the dimensions before allocating, including for a guest-provided icon.
++    if bytes.len() > 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
++        return None;
++    }
++    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
++    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
++    if w != h || !(1..=512).contains(&w) {
++        return None;
++    }
++    let pm = Pixmap::decode_png(bytes).ok()?;
++    if pm.width() != w || pm.height() != h || !pm.data().chunks_exact(4).any(|p| p[3] != 0) {
++        return None;
++    }
++    Some(pm)
++}
++
++impl AppWindowsHub {
++    pub(super) fn refresh_app_icon(&mut self, sid: u32) {
++        let (Some(manager), Some(shm), Some(view)) =
++            (&self.icon_manager, &self.shm, self.views.get_mut(&sid))
++        else {
++            return;
++        };
++        let ViewRole::Toplevel { toplevel, app_id: Some(id), .. } = &view.role else { return };
++        if !view.icon.needs_image(id) {
++            return;
++        }
++        let image = launcher::icon_of(&self.context, id).and_then(|bytes| decode(&bytes));
++        // The icon protocol takes immutable shm buffers. Give each upload its
++        // own short-lived pool and destroy the protocol icon before the pool.
++        let mut pool = ShmPool::new();
++        let buffer = image.as_ref().and_then(|pm| pool.upload_pixmap(shm, &self.qh, pm));
++        if !view.icon.changed(id, buffer.is_some()) {
++            return;
++        }
++        let icon = manager.create_icon(&self.qh, ());
++        if let Some(ref buf) = buffer {
++            icon.add_buffer(buf, 1);
++        } else {
++            icon.set_name("application-x-executable".to_owned());
++        }
++        manager.set_icon(toplevel, Some(&icon));
++        icon.destroy();
++        if view.configured {
++            view.surface.commit();
++        }
++        if buffer.is_some() {
++            self.log(&format!("app windows: supplied a Wayland icon for surface {sid}"));
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn retry_late_image_without_flickering_or_resetting_on_resizes() {
++        let mut icon = IconState::default();
++        assert!(icon.changed("edge", false));
++        assert!(!icon.changed("edge", false));
++        assert!(icon.needs_image("edge"));
++        assert!(icon.changed("edge", true));
++        assert!(!icon.needs_image("edge"));
++        assert!(!icon.changed("edge", false));
++        assert!(!icon.changed("edge", true));
++        assert!(icon.needs_image("map"));
++        assert!(icon.changed("map", true));
++    }
++
++    #[test]
++    fn only_valid_square_images_reach_the_compositor() {
++        for (w, h, accept) in [(48, 48, true), (96, 96, true), (52, 42, false), (513, 513, false)] {
++            let mut p = Pixmap::new(w, h).unwrap();
++            p.fill(tiny_skia::Color::from_rgba8(5, 7, 110, 220));
++            assert_eq!(decode(&p.encode_png().unwrap()).is_some(), accept);
++        }
++        assert!(decode(&Pixmap::new(48, 48).unwrap().encode_png().unwrap()).is_none());
++        assert!(decode(b"invalid").is_none());
++        assert!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").is_none());
++    }
++}
+diff --git a/linux/screen/src/app_windows/packing.rs b/linux/screen/src/app_windows/packing.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/packing.rs
+@@ -0,0 +1,134 @@
++//! Bound tiled and maximized, resizable applications to the space left on a single
++//! Linux-sized output. The KWin window still fills its whole work area.
++use super::hub::AppWindowsHub;
++use super::view::ViewRole;
++use guesthouse_app_core::app_windows::{Rect, Size, State};
++use std::sync::OnceLock;
++pub(super) fn fixed() -> bool {
++    static FIXED: OnceLock<bool> = OnceLock::new();
++    super::surface_fit::enabled()
++        && *FIXED.get_or_init(|| std::env::var("GUESTHOUSE_APP_DESKTOP").as_deref() != Ok("adaptive"))
++}
++
++fn fit(desired: (i32, i32), screen: Size, reserved: i32, others: &[Rect]) -> (i32, i32) {
++    let (w, h) = desired;
++    let (width, height) = (screen.w, screen.h.saturating_sub(reserved));
++    if w <= 0 || h <= 0 || width <= 0 || height <= 0 || others.len() > 48 {
++        return desired;
++    }
++    // Probe free rectangles starting at the left and top edge or after
++    // another cell, following the helper's two-pixel gutter.
++    let mut best = 0.0_f64;
++    for x in std::iter::once(0).chain(others.iter().map(|r| r.x.saturating_add(r.w).saturating_add(2))) {
++        if !(0..width).contains(&x) {
++            continue;
++        }
++        for y in std::iter::once(0).chain(others.iter().map(|r| r.y.saturating_add(r.h).saturating_add(2))) {
++            if !(0..height).contains(&y) {
++                continue;
++            }
++            let mut ratio =
++                (f64::from(width - x) / f64::from(w)).min(f64::from(height - y) / f64::from(h)).min(1.);
++            for r in others {
++                if r.x.saturating_add(r.w).saturating_add(2) <= x
++                    || r.y.saturating_add(r.h).saturating_add(2) <= y
++                {
++                    continue;
++                }
++                let right = (f64::from(r.x) - 2. - f64::from(x)) / f64::from(w);
++                let bottom = (f64::from(r.y) - 2. - f64::from(y)) / f64::from(h);
++                ratio = ratio.min(right.max(bottom));
++                if ratio <= best {
++                    break;
++                }
++            }
++            if ratio >= 1. {
++                return desired;
++            }
++            best = best.max(ratio);
++        }
++    }
++    // Respect application minimums. When there is no useful space the
++    // helper can cover a background window until it is brought forward.
++    if best < 0.75 {
++        return desired;
++    }
++    ((f64::from(w) * best).round().max(1.) as i32, (f64::from(h) * best).round().max(1.) as i32)
++}
++
++impl AppWindowsHub {
++    pub(super) fn fit_managed(&mut self, sid: u32) {
++        if !fixed() {
++            return;
++        }
++        let Some(v) = self.views.get(&sid) else {
++            return;
++        };
++        let target = if v.uses_fit()
++            && v.cell.resizable
++            && matches!(&v.role, ViewRole::Toplevel { fullscreen: false, .. })
++            && !v.is_free()
++        {
++            let others: Vec<_> = self
++                .link
++                .client
++                .model()
++                .cells()
++                .iter()
++                .filter(|c| {
++                    c.id != v.cell_id && !c.popup && c.state == State::Shown && c.cell.w > 0 && c.cell.h > 0
++                })
++                .take(49)
++                .map(|c| c.cell)
++                .collect();
++            let guest = self.link.client.model().scale_percent().clamp(50, 500);
++            let reserve = (48 * guest).div_ceil(100) as i32;
++            Some(fit(v.raw_size(), self.screen_floor(), reserve, &others))
++        } else {
++            None
++        };
++        if let Some(v) = self.views.get_mut(&sid) {
++            v.fit_target = target;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn three_apps_fit_without_changing_the_monitor() {
++        let screen = Size { w: 3840, h: 2160 };
++        let others = [Rect { x: 0, y: 0, w: 1592, h: 722 }, Rect { x: 1594, y: 0, w: 477, h: 430 }];
++        let target = fit((2560, 1400), screen, 48, &others);
++        assert_eq!(target, (2538, 1388));
++        assert_eq!(fit((2560, 1380), screen, 48, &others), (2560, 1380));
++        assert_eq!(fit((2560, 1400), screen, 48, &[]), (2560, 1400));
++    }
++    #[test]
++    fn both_halves_and_corners_keep_their_aspect_across_scales() {
++        for (w, h) in [(1600, 1200), (1920, 1080), (3840, 2160), (3440, 1440), (2160, 3840)] {
++            for percent in [100, 125, 150, 175, 200] {
++                let screen = Size { w, h };
++                let others = [Rect { x: 0, y: 0, w: w / 4, h: h / 3 }];
++                for requested in [
++                    (w * 50 / percent, h * 100 / percent),
++                    (w * 50 / percent, h * 50 / percent),
++                    (w * 100 / percent, h * 50 / percent),
++                ] {
++                    let (tw, th) = fit(requested, screen, 48, &others);
++                    assert!(tw > 0 && th > 0 && tw <= requested.0 && th <= requested.1);
++                    assert!((tw * requested.1 - th * requested.0).abs() <= requested.0.max(requested.1));
++                }
++            }
++        }
++    }
++    #[test]
++    fn different_outputs_and_minimum_size() {
++        for (w, h) in [(1920, 1080), (1600, 1200), (3440, 1440), (1080, 1920)] {
++            let s = Size { w, h };
++            assert_eq!(fit((w, h - 60), s, 60, &[]), (w, h - 60));
++            assert_eq!(fit((w, h - 60), s, 60, &[Rect { x: 0, y: 0, w, h }]), (w, h - 60));
++        }
++    }
++}
+diff --git a/linux/screen/src/app_windows/caption.rs b/linux/screen/src/app_windows/caption.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/caption.rs
+@@ -0,0 +1,43 @@
++//! Windows caption bounds also contain tabs, search fields and toolbar buttons.
++//! Let a click reach the guest and only hand real drags to the compositor.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Press {
++    pub sid: u32,
++    pub serial: u32,
++    pub x: f64,
++    pub y: f64,
++}
++
++impl Press {
++    pub fn dragged(self, x: f64, y: f64) -> bool {
++        let (dx, dy) = (x - self.x, y - self.y);
++        dx * dx + dy * dy >= 6.0 * 6.0
++    }
++}
++
++// Preserve a short drag strip on a tiled surface even if the Windows
++// caption metadata is missing. Single clicks use the normal guest path.
++pub(super) fn host_drag_area(x: f64, y: f64, width: i32) -> bool {
++    (0.0..24.0).contains(&y) && (0.0..f64::from(width.saturating_sub(132))).contains(&x)
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn keep_an_escape_from_a_stale_tiled_caption() {
++        for width in [400, 800, 1280, 1720, 1920] {
++            assert!(host_drag_area(32., 14., width));
++            assert!(!host_drag_area(f64::from(width - 25), 14., width));
++            assert!(!host_drag_area(32., 48., width));
++        }
++    }
++    #[test]
++    fn tab_click_with_jitter_is_not_a_drag() {
++        let p = Press { sid: 1, serial: 42, x: 114.5, y: 15. };
++        assert!(!p.dragged(114.5, 15.));
++        assert!(!p.dragged(117.5, 18.));
++        assert!(p.dragged(108.5, 15.));
++        assert!(p.dragged(119.5, 20.));
++    }
++}
+diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_windows/dispatch.rs
+--- a/linux/screen/src/app_windows/dispatch.rs
++++ b/linux/screen/src/app_windows/dispatch.rs
+@@ -132,6 +132,9 @@
+                 "wl_shm" => s.shm = Some(reg.bind(name, version.min(1), qh, ())),
+                 "xdg_wm_base" => s.wm_base = Some(reg.bind(name, version.min(6), qh, ())),
+                 "wp_viewporter" => s.viewporter = Some(reg.bind(name, version.min(1), qh, ())),
++                "xdg_toplevel_icon_manager_v1" if super::surface_fit::enabled() => {
++                    s.icon_manager = Some(reg.bind(name, version.min(1), qh, ()));
++                }
+                 "wp_single_pixel_buffer_manager_v1" => {
+                     s.single_pixel = Some(reg.bind(name, version.min(1), qh, ()))
+                 }
+@@ -270,6 +273,19 @@
+                 view.apply_configure(&comp, qh);
+             }
+             s.apply_pending_parents();
++            s.fit_managed(surf_id);
++            let now = std::time::Instant::now();
++            if let Some(view) = s.views.get_mut(&surf_id)
++                && view.live.active(now)
++            {
++                let missing = view.picture_size.is_none() && view.live.pending_pixels.is_none();
++                if let Some(req) = view.live_request(now) {
++                    s.send_request(req);
++                }
++                if !missing {
++                    return;
++                }
++            }
+             s.redraw_view(surf_id);
+         }
+     }
+@@ -290,10 +306,13 @@
+                     if width > 0 && height > 0 {
+                         view.pending_size = Some((width, height));
+                     }
++                    let mut dragging = false;
+                     let (mut max, mut fs, mut tiled, mut act, mut susp) = (false, false, false, false, false);
+                     for chunk in states.as_slice().as_chunks::<4>().0 {
+                         let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+-                        if v == TopState::Maximized as u32 {
++                        if v == TopState::Resizing as u32 {
++                            dragging = true;
++                        } else if v == TopState::Maximized as u32 {
+                             max = true;
+                         } else if v == TopState::Fullscreen as u32 {
+                             fs = true;
+@@ -309,6 +328,19 @@
+                             susp = true;
+                         }
+                     }
++                    if view.uses_fit()
++                        && view.cell.resizable
++                        && matches!(view.role, ViewRole::Toplevel { .. })
++                    {
++                        let now = std::time::Instant::now();
++                        view.live.state(dragging, now);
++                        if let ViewRole::Toplevel { maximized, fullscreen, tiled: old_tile, .. } = &view.role
++                            && view.configured
++                            && (*maximized != max || *fullscreen != fs || *old_tile != tiled)
++                        {
++                            view.live.maximize_or_restore(now);
++                        }
++                    }
+                     match &mut view.role {
+                         ViewRole::Toplevel {
+                             maximized, fullscreen, tiled: t, activated, suspended, ..
+@@ -389,6 +421,7 @@
+             s.last_preferred_scale = Some(new_scale);
+             let mut resized = false;
+             if let Some(view) = s.views.get_mut(&surf_id)
++                && !view.uses_fit()
+                 && (view.scale - new_scale).abs() > 0.001
+             {
+                 view.scale = new_scale;
+@@ -466,6 +499,7 @@
+                 s.on_pointer_move(sid, surface_x, surface_y, qh);
+             }
+             wl_pointer::Event::Leave { .. } => {
++                s.caption_press = None;
+                 s.seat.pointer_inside = false;
+                 s.seat.pointer_surface_id = None;
+             }
+@@ -473,6 +507,20 @@
+                 s.seat.pointer_x = surface_x;
+                 s.seat.pointer_y = surface_y;
+                 if let Some(sid) = s.seat.pointer_surface_id {
++                    if let Some(press) = s.caption_press {
++                        if press.sid == sid && !press.dragged(surface_x, surface_y) {
++                            return;
++                        }
++                        s.caption_press = None;
++                        if press.sid == sid
++                            && let (Some(view), Some(seat)) = (s.views.get(&sid), &s.seat.seat)
++                            && !view.covered()
++                            && let ViewRole::Toplevel { toplevel, .. } = &view.role
++                        {
++                            toplevel._move(seat, press.serial);
++                            return;
++                        }
++                    }
+                     s.on_pointer_move(sid, surface_x, surface_y, qh);
+                 }
+             }
+@@ -480,7 +528,26 @@
+                 s.seat.last_input_serial = serial;
+                 let down = bs == ButtonState::Pressed;
+                 let Some(sid) = s.seat.pointer_surface_id else { return };
++                if button == 0x110
++                    && !down
++                    && let Some(press) = s.caption_press.take()
++                {
++                    if press.sid == sid && s.views.get(&sid).is_some_and(|v| !v.covered()) {
++                        // Replay the pair at the press point, not at a nearby
++                        // close button the pointer may have crossed on release.
++                        let (x, y) = (s.seat.pointer_x, s.seat.pointer_y);
++                        s.seat.pointer_x = press.x;
++                        s.seat.pointer_y = press.y;
++                        s.handle_button(sid, "left", true);
++                        s.handle_button(sid, "left", false);
++                        s.seat.pointer_x = x;
++                        s.seat.pointer_y = y;
++                        s.on_pointer_move(sid, x, y, qh);
++                    }
++                    return;
++                }
+                 if down && button == 0x110 {
++                    s.caption_press = None;
+                     let (x, y) = (s.seat.pointer_x, s.seat.pointer_y);
+                     if let (Some(view), Some(seat)) = (s.views.get(&sid), &s.seat.seat) {
+                         if let Some(edge) = view.resize_edge(x, y)
+@@ -492,6 +559,10 @@
+                         if view.is_on_caption_drag(x, y)
+                             && let ViewRole::Toplevel { toplevel, .. } = &view.role
+                         {
++                            if view.uses_fit() {
++                                s.caption_press = Some(super::caption::Press { sid, serial, x, y });
++                                return;
++                            }
+                             toplevel._move(seat, serial);
+                             return;
+                         }
+@@ -560,6 +631,7 @@
+     ) {
+         if let Some(view) = s.views.get_mut(&tag.owner)
+             && view.own.on_dmabuf_params_event(params, *tag, ev)
++            && !view.covered()
+         {
+             view.own.commit_pending(s.presentation.as_ref(), &s.colour, None, qh);
+         }
+@@ -779,6 +851,23 @@
+         hub.seat.set_cursor_shape(edge_cursor_shape(edge));
+         return;
+     }
++    if super::surface_fit::enabled()
++        && hub.views.get(&sid).is_some_and(|v| !matches!(v.role, ViewRole::Secure { .. }))
++    {
++        // KWin owns the cursor. Never upload an additional pointer bitmap.
++        if hub.seat.cursor_shape.is_none() {
++            // Leave the compositor's current pointer alone when shapes are unavailable.
++            return;
++        }
++        if hub.seat.cursor_hidden_by_guest
++            && hub.views.get(&sid).is_some_and(|view| view.content_point(x, y, false).is_some())
++        {
++            hub.seat.hide_pointer_cursor();
++        } else {
++            hub.seat.set_cursor_shape(Shape::Default);
++        }
++        return;
++    }
+     if let (Some(comp), Some(shm)) = (&hub.compositor, &hub.shm) {
+         hub.seat.apply_guest_cursor(comp, shm, false, false, qh);
+     } else {
+diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/hub.rs
+--- a/linux/screen/src/app_windows/hub.rs
++++ b/linux/screen/src/app_windows/hub.rs
+@@ -6,7 +6,7 @@
+ use super::identity;
+ use super::plan::{
+     HostChange, Order, ScaleFollow, SizeFollow, Step, focus_request, follow_guest_state, follow_host_state,
+-    owner_window, point_for, steps, tablet_value,
++    owner_window, plan_changes, point_for, tablet_value,
+ };
+ use super::published::Published;
+ use super::screen_sync::OutputInfo;
+@@ -31,7 +31,7 @@
+ use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+ use calloop_wayland_source::WaylandSource;
+ use guesthouse_app_core::app_windows::{
+-    Desktop, Fields, MachineLink, Request, Size, Status, Surface, Update, connect, modes, viewer_lock,
++    Desktop, Fields, MachineLink, Request, Size, Status, Update, connect, modes, viewer_lock,
+ };
+ use guesthouse_app_core::context::Context;
+ use guesthouse_app_core::input::{Guest, INPUT_SOCKET, TABLET};
+@@ -77,6 +77,7 @@
+     pub shm: Option<WlShm>,
+     pub wm_base: Option<XdgWmBase>,
+     pub viewporter: Option<WpViewporter>,
++    pub(super) icon_manager: Option<wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1>,
+     pub single_pixel: Option<WpSinglePixelBufferManagerV1>,
+     pub frac_scale_mgr: Option<WpFractionalScaleManagerV1>,
+     pub content_type_mgr: Option<WpContentTypeManagerV1>,
+@@ -113,6 +114,7 @@
+     pub focused_surface: Option<u32>,
+     pub screen_size: Size,
+     pub latest_frame: Option<HeldFrame>,
++    last_frame_at: Instant,
+     pub scale_follow: ScaleFollow,
+     pub size_follow: SizeFollow,
+     pub super_tap: SuperTap,
+@@ -120,6 +122,7 @@
+     pub buttons_down: BTreeSet<&'static str>,
+     pub last_pointer: Option<(i64, i64)>,
+     pub pending_abs: Option<(i64, i64)>,
++    pub(super) caption_press: Option<super::caption::Press>,
+     pub last_abs_sent: Option<Instant>,
+     pub wheel_rest: f64,
+     pub saw_axis_v120: bool,
+@@ -131,6 +134,7 @@
+     pub bench: LatencyTracker,
+     pub running: bool,
+     frames_sent: u64,
++    helper_versions: u8,
+ }
+
+ impl AppWindowsHub {
+@@ -191,6 +195,7 @@
+             shm: None,
+             wm_base: None,
+             viewporter: None,
++            icon_manager: None,
+             single_pixel: None,
+             frac_scale_mgr: None,
+             content_type_mgr: None,
+@@ -227,6 +232,7 @@
+             focused_surface: None,
+             screen_size: Size { w: 1920, h: 1080 },
+             latest_frame: None,
++            last_frame_at: Instant::now(),
+             scale_follow: ScaleFollow::default(),
+             size_follow: SizeFollow::default(),
+             super_tap: SuperTap::default(),
+@@ -234,6 +240,7 @@
+             buttons_down: BTreeSet::new(),
+             last_pointer: None,
+             pending_abs: None,
++            caption_press: None,
+             last_abs_sent: None,
+             wheel_rest: 0.0,
+             saw_axis_v120: false,
+@@ -245,6 +252,7 @@
+             bench: LatencyTracker::default(),
+             running: true,
+             frames_sent: 0,
++            helper_versions: 0,
+         };
+
+         queue.roundtrip(&mut hub).map_err(|e| e.to_string())?;
+@@ -294,7 +302,9 @@
+             |_, _, h: &mut Self| {
+                 h.poll_helper();
+                 h.tick_views();
+-                TimeoutAction::ToDuration(Duration::from_millis(50))
++                let now = Instant::now();
++                let live = h.views.values().any(|v| v.live.active(now) || v.live.pending_pixels.is_some());
++                TimeoutAction::ToDuration(Duration::from_millis(if live { 8 } else { 50 }))
+             },
+         );
+
+@@ -333,6 +343,9 @@
+             f.stop();
+         }
+         hub.log(&format!("app windows: stopped (sent={}) {}", hub.frames_sent, hub.bench.summary()));
++        if hub.helper_versions >= 2 {
++            return Err("The Windows helper needs the app viewer shipped with this Guesthouse.".to_owned());
++        }
+         Ok(())
+     }
+
+@@ -426,12 +439,19 @@
+     }
+
+     fn poll_helper(&mut self) {
++        let mut screen_changed = false;
+         let updates = self.link.client.poll();
+         for upd in updates {
+             match upd {
+                 Update::Changes(changes) => {
+-                    let plan_steps = steps(&changes, self.link.client.model(), &mut self.hosted);
++                    let plan_steps = plan_changes(
++                        &changes,
++                        self.link.client.model(),
++                        &mut self.hosted,
++                        super::surface_fit::enabled() && self.viewporter.is_some(),
++                    );
+                     for step in plan_steps {
++                        screen_changed |= matches!(step, Step::Screen(_));
+                         self.apply_step(step);
+                     }
+                 }
+@@ -441,10 +461,30 @@
+                     self.screen_said = None;
+                     if matches!(status, Status::Up) {
+                         self.scale_follow.link_up();
++                        self.helper_versions = 0;
++                    } else if super::surface_fit::enabled()
++                        && let Status::Down(ref why) = status
++                        && helper_mismatch(why)
++                    {
++                        // Let the bundled client retry with a freshly started
++                        // helper once. A second protocol rejection yields the
++                        // viewer lock to the host version, without changing the VM.
++                        self.helper_versions = self.helper_versions.saturating_add(1);
++                        if self.helper_versions >= 2 {
++                            self.running = false;
++                            return;
++                        }
+                     }
+                     self.log(&format!("app windows: the link is {status:?}"));
+                 }
+                 Update::Answered { .. } => {}
++            }
++        }
++        // A screen update can precede the cells it moved. Wait until all
++        // cells have been applied before presenting a single matching crop.
++        if screen_changed && super::surface_fit::enabled() {
++            for id in self.views.keys().copied().collect::<Vec<_>>() {
++                self.redraw_view(id);
+             }
+         }
+         self.follow_screen();
+@@ -453,6 +493,11 @@
+     fn apply_step(&mut self, step: Step) {
+         match step {
+             Step::Restart => {
++                if super::surface_fit::enabled() {
++                    self.latest_frame = None;
++                    self.pending_abs = None;
++                    self.release_held_input();
++                }
+                 let ids: Vec<u32> = self.views.keys().copied().collect();
+                 for sid in ids {
+                     self.close_surface(sid);
+@@ -481,6 +526,9 @@
+                     && let Some(view) = self.views.get_mut(&sid)
+                 {
+                     view.cell = secure_cell(size);
++                }
++                if super::surface_fit::enabled() {
++                    return;
+                 }
+                 let sids: Vec<u32> = self.views.keys().copied().collect();
+                 for sid in sids {
+@@ -542,7 +590,11 @@
+                 self.single_pixel.as_ref(),
+                 self.frac_scale_mgr.as_ref(),
+                 self.decoration_mgr.as_ref(),
+-                default_scale,
++                if super::surface_fit::enabled() && self.viewporter.is_some() {
++                    super::surface_fit::guest_ratio(self.link.client.model().scale_percent())
++                } else {
++                    default_scale
++                },
+                 &qh,
+             )
+         };
+@@ -557,6 +609,7 @@
+         }
+         self.by_cell.insert(cell.id.clone(), sid);
+         self.views.insert(sid, view);
++        self.refresh_app_icon(sid);
+         self.apply_pending_parents();
+         self.log(&format!("app windows: opened {} ({})", cell.id, cell.title));
+     }
+@@ -564,8 +617,42 @@
+     fn update_cell(&mut self, cell: guesthouse_app_core::app_windows::Cell, what: Fields) {
+         let Some(&sid) = self.by_cell.get(&cell.id) else { return };
+         let mut new_app_id = None;
++        let mut resumed = false;
++        let entering_cover = cell.state == guesthouse_app_core::app_windows::State::Covered
++            && self.views.get(&sid).is_some_and(|v| v.uses_fit() && !v.covered());
++        if entering_cover {
++            self.pending_abs = None;
++            if self.caption_press.is_some_and(|p| p.sid == sid) {
++                self.caption_press = None;
++            }
++            if self.focused_surface == Some(sid) {
++                self.release_held_input();
++            }
++        }
+         if let Some(view) = self.views.get_mut(&sid) {
++            if view.uses_fit() && (view.cell.cell != cell.cell || view.cell.frame != cell.frame) {
++                // A frame-only update changes the input origin, not the pixels.
++                // Invalidating the crop here can leave a static window without input.
++                if view.cell.cell != cell.cell {
++                    view.picture_size = None;
++                    view.own.discard_pending_crop();
++                }
++                self.pending_abs = None;
++                self.last_pointer = None;
++            }
++            let was_covered = view.covered();
+             view.cell = cell.clone();
++            if view.covered() {
++                // Keep the previous Wayland buffer. The same rectangle now
++                // belongs to another window. Its real input target moved too.
++                view.picture_size = None;
++                view.live = Default::default();
++                view.own.discard_pending_crop();
++            }
++            resumed = was_covered && !view.covered();
++            if resumed {
++                view.live.layout_arrived(Instant::now());
++            }
+             if what.title
+                 && let ViewRole::Toplevel { toplevel, .. } = &view.role
+             {
+@@ -583,6 +670,9 @@
+             if what.maximized
+                 && let ViewRole::Toplevel { toplevel, maximized, .. } = &view.role
+             {
++                if view.uses_fit() && view.cell.resizable {
++                    view.live.maximize_or_restore(Instant::now());
++                }
+                 if *maximized {
+                     toplevel.unset_maximized();
+                 } else {
+@@ -607,10 +697,20 @@
+         }
+         if let Some(aid) = new_app_id {
+             self.published.set(sid, aid);
++            self.refresh_app_icon(sid);
+         }
+         self.apply_pending_parents();
+-        if what.cell {
++        if self.views.get(&sid).is_some_and(AppView::covered) {
++            return;
++        }
++        if what.cell || resumed {
+             if let (Some(comp), Some(view)) = (self.compositor.clone(), self.views.get_mut(&sid)) {
++                if view.live.active(Instant::now()) {
++                    // Ignore intermediate size echoes. Never crop a larger
++                    // rectangle out of the previous, smaller desktop image.
++                    view.live.layout_arrived(Instant::now());
++                    return;
++                }
+                 let wanted = view.wanted_size();
+                 if view.configured && view.is_free() && (view.width, view.height) != wanted {
+                     let qh = self.qh.clone();
+@@ -705,6 +805,9 @@
+     }
+
+     pub(super) fn close_surface(&mut self, sid: u32) {
++        if self.caption_press.is_some_and(|p| p.sid == sid) {
++            self.caption_press = None;
++        }
+         if let Some(view) = self.views.remove(&sid) {
+             self.by_cell.remove(&view.cell_id);
+             self.published.remove(sid);
+@@ -773,10 +876,25 @@
+         }
+
+         let t0 = Instant::now();
+-        if let Some(slot) = self.gpu_socket.as_mut().and_then(FrameSource::newest_slot) {
++        if let Some((slot, received)) = self.gpu_socket.as_mut().and_then(SocketFrames::newest_slot_timed) {
++            self.last_frame_at = received;
+             let held = HeldFrame::new(slot);
+             let (fw, fh) = held.size();
+-            self.screen_size = Size { w: fw, h: fh };
++            let size = Size { w: fw, h: fh };
++            if super::surface_fit::enabled()
++                && self.secure_surface.is_none()
++                && !super::surface_fit::compatible(size, self.link.client.model().screen())
++            {
++                // Layout and pixels travel independently. Keep a single latest frame
++                // so a static desktop can be redrawn when its matching layout arrives.
++                self.latest_frame = Some(held);
++                self.pending_abs = None;
++                for view in self.views.values_mut() {
++                    view.picture_size = None;
++                }
++                return;
++            }
++            self.screen_size = size;
+             self.latest_frame = Some(held);
+             let sids: Vec<u32> = self.views.keys().copied().collect();
+             for sid in sids {
+@@ -797,6 +915,38 @@
+         let pres = self.presentation.clone();
+         let qh = self.qh.clone();
+         if let Some(view) = self.views.get_mut(&sid) {
++            if view.covered() {
++                return;
++            }
++            let mut sample = None;
++            if view.uses_fit() {
++                let (w, h) = frame.size();
++                let (cw, ch) = view.wanted_size();
++                let c = view.cell.cell;
++                let complete =
++                    c.x >= 0 && c.y >= 0 && c.x.saturating_add(c.w) <= w && c.y.saturating_add(c.h) <= h;
++                let aligned = complete
++                    && view.fit_target.map_or_else(
++                        || view.width.abs_diff(cw) <= 1 && view.height.abs_diff(ch) <= 1,
++                        |(tw, th)| c.w.abs_diff(tw) <= 1 && c.h.abs_diff(th) <= 1,
++                    );
++                if !super::surface_fit::compatible(Size { w, h }, self.link.client.model().screen()) {
++                    view.picture_size = None;
++                    return;
++                }
++                let start = view.live.transition;
++                if view.live.wait_for_layout(Instant::now(), aligned, self.last_frame_at) {
++                    return;
++                }
++                if let Some(start) = start {
++                    let layout = view
++                        .live
++                        .pending_pixels
++                        .filter(|at| *at > start)
++                        .map(|at| at.saturating_duration_since(start).as_millis());
++                    sample = Some((start, layout, c, aligned, view.width, view.height));
++                }
++            }
+             view.show_frame(
+                 frame,
+                 self.screen_size,
+@@ -808,6 +958,9 @@
+                 sdr_nits,
+                 &qh,
+             );
++            if let Some((start, layout, c, aligned, w, h)) = sample {
++                self.log(&format!("app windows: transition {sid} host={w}x{h} cell={}x{} layout_ms={layout:?} submit_ms={} aligned={aligned} frame_ms={}",c.w,c.h,start.elapsed().as_millis(),self.last_frame_at.saturating_duration_since(start).as_millis()));
++            }
+         }
+     }
+
+@@ -820,6 +973,12 @@
+             return;
+         }
+         self.ensure_connections();
++        // The helper may deliver the PNG after the window was mapped.
++        if self.icon_manager.is_some() {
++            for sid in self.views.keys().copied().collect::<Vec<_>>() {
++                self.refresh_app_icon(sid);
++            }
++        }
+         self.published.flush();
+     }
+
+@@ -893,7 +1052,21 @@
+             self.on_surface_focused(sid);
+         }
+         self.pending_abs = None;
+-        if let Some(pt) = self.guest_point_for(sid, self.seat.pointer_x, self.seat.pointer_y)
++        let pt = self.guest_point_for(sid, self.seat.pointer_x, self.seat.pointer_y);
++        if !down && super::surface_fit::enabled() {
++            if !self.buttons_down.contains(name) {
++                return;
++            }
++            if pt.is_none() {
++                self.buttons_down.remove(name);
++                if let Some(guest) = self.guest_input.as_mut() {
++                    guest.button(name, false);
++                    guest.flush();
++                }
++                return;
++            }
++        }
++        if let Some(pt) = pt
+             && let Some(guest) = self.guest_input.as_mut()
+         {
+             let pos = (tablet_value(pt.x, self.screen_size.w), tablet_value(pt.y, self.screen_size.h));
+@@ -911,6 +1084,9 @@
+     }
+
+     pub(super) fn handle_key(&mut self, evdev: u32, down: bool) {
++        if down && self.focused_surface.and_then(|sid| self.views.get(&sid)).is_some_and(AppView::covered) {
++            return;
++        }
+         for (x_code, pressed) in self.super_tap.key(evdev + 8, down) {
+             self.send_guest_key(x_code.saturating_sub(8), pressed);
+         }
+@@ -931,6 +1107,16 @@
+     }
+
+     pub(super) fn handle_scroll(&mut self, delta: f64, in_pixels: bool) {
++        if super::surface_fit::enabled()
++            && self
++                .seat
++                .pointer_surface_id
++                .and_then(|sid| self.guest_point_for(sid, self.seat.pointer_x, self.seat.pointer_y))
++                .is_none()
++        {
++            self.wheel_rest = 0.;
++            return;
++        }
+         let steps = wheel_steps(&mut self.wheel_rest, delta, in_pixels);
+         if steps == 0 {
+             return;
+@@ -946,6 +1132,7 @@
+     }
+
+     pub(super) fn release_held_input(&mut self) {
++        self.caption_press = None;
+         self.super_tap.forget();
+         if let Some(guest) = self.guest_input.as_mut() {
+             for &code in &self.keys_down {
+@@ -962,7 +1149,29 @@
+
+     fn guest_point_for(&self, sid: u32, x: f64, y: f64) -> Option<guesthouse_app_core::app_windows::Point> {
+         let view = self.views.get(&sid)?;
+-        let surf = Surface::shown(&view.cell, view.scale);
++        if view.uses_fit()
++            && (self.latest_frame.is_none() || view.picture_size != Some(self.link.client.model().screen()))
++        {
++            return None;
++        }
++        let (surf, x, y) = view.content_point(x, y, !self.buttons_down.is_empty())?;
+         Some(point_for(&view.cell, surf, Default::default(), x, y, self.screen_size))
+     }
+ }
++
++// This is the specific diagnostic of the bundled client's LineProblem::Version
++// branch. A timeout, missing field or unrelated disconnect must not switch viewers.
++fn helper_mismatch(why: &str) -> bool {
++    why.strip_prefix("The helper in the guest speaks version ")
++        .and_then(|s| s.strip_suffix(" of the messages, which this program does not."))
++        .is_some_and(|v| v.parse::<u64>().is_ok())
++}
++#[cfg(test)]
++#[test]
++fn version_rejection_is_distinct_from_disconnect() {
++    assert!(helper_mismatch(
++        "The helper in the guest speaks version 2 of the messages, which this program does not."
++    ));
++    assert!(!helper_mismatch("The link is down"));
++    assert!(!helper_mismatch("A new Windows version is available"));
++}
+diff --git a/linux/screen/src/app_windows/live_resize.rs b/linux/screen/src/app_windows/live_resize.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/live_resize.rs
+@@ -0,0 +1,222 @@
++//! KWin owns the visible rectangle during a drag. Windows follows the newest
++//! target at a bounded rate. Only the final, accepted cell is authoritative.
++use std::time::{Duration, Instant};
++
++const SEND_EVERY: Duration = Duration::from_millis(32);
++const SETTLE: Duration = Duration::from_millis(360);
++// A cell that cannot grow in place may wait for the helper to repack it.
++// Leave room for that move and one redraw, without extending ordinary drags.
++const REPACK_LIMIT: Duration = Duration::from_millis(560);
++const STATIC_LIMIT: Duration = Duration::from_millis(72);
++const PRESENT_WAIT: Duration = Duration::from_millis(32);
++
++type Extent = (i32, i32);
++
++#[derive(Default)]
++pub(super) struct LiveResize {
++    pub dragging: bool,
++    pub released: bool,
++    changed: Option<Instant>,
++    pub transition: Option<Instant>,
++    last: Option<(Extent, Instant)>,
++    retried: bool,
++    pub pending_pixels: Option<Instant>,
++}
++
++impl LiveResize {
++    pub fn state(&mut self, dragging: bool, now: Instant) {
++        if self.dragging && !dragging {
++            self.released = true;
++            self.changed = Some(now);
++        }
++        self.dragging = dragging;
++    }
++
++    // Maximizing is not a drag. The guest hands the operation to KWin
++    // and may repack the whole desktop around it before DWM has painted.
++    pub fn maximize_or_restore(&mut self, now: Instant) {
++        self.changed = Some(now);
++        self.transition = Some(now);
++        self.retried = false;
++        self.pending_pixels = Some(now);
++        self.last = None;
++    }
++
++    pub fn wait_for_layout(&mut self, now: Instant, aligned: bool, frame_at: Instant) -> bool {
++        let Some(start) = self.transition else { return false };
++        let age = now.saturating_duration_since(start);
++        // Repeating a cached image from before the move is not a repaint.
++        // A static desktop can stop sending frames just before the layout event.
++        let waiting = self.pending_pixels.is_some_and(|at| {
++            let elapsed = now.saturating_duration_since(at);
++            elapsed < Duration::from_millis(14) || (frame_at < at && elapsed < STATIC_LIMIT)
++        });
++        if age < REPACK_LIMIT && (!aligned || waiting) {
++            return true;
++        }
++        self.transition = None;
++        false
++    }
++
++    pub fn layout_arrived(&mut self, now: Instant) {
++        if self.transition.is_some() {
++            self.pending_pixels = Some(now);
++        } else {
++            self.pending_pixels.get_or_insert(now);
++        }
++    }
++
++    pub fn moved(&mut self, now: Instant) {
++        self.changed = Some(now);
++    }
++
++    pub fn active(&self, now: Instant) -> bool {
++        self.dragging
++            || self.changed.is_some_and(|t| now.saturating_duration_since(t) < SETTLE)
++            || self.transition.is_some_and(|t| now.saturating_duration_since(t) < REPACK_LIMIT)
++    }
++
++    pub fn due(&mut self, target: Extent, actual: Extent, now: Instant) -> bool {
++        let flush = std::mem::take(&mut self.released);
++        if let Some((sent, at)) = self.last {
++            let elapsed = now.saturating_duration_since(at);
++            if sent == target {
++                // One nudge lets the Windows helper place an already-resized
++                // source whose displayed rectangle has not caught up yet.
++                if self.transition.is_none()
++                    || self.dragging
++                    || self.retried
++                    || elapsed < Duration::from_millis(104)
++                    || (actual.0.abs_diff(target.0) <= 1 && actual.1.abs_diff(target.1) <= 1)
++                {
++                    return false;
++                }
++                self.retried = true;
++            } else if !flush && elapsed < SEND_EVERY {
++                return false;
++            }
++        } else if target == actual {
++            return false;
++        }
++        // A drag may return to its starting size while a different request is
++        // in flight. Send that reversal even if it equals the current cell.
++        self.last = Some((target, now));
++        true
++    }
++
++    pub fn settled(&self, now: Instant) -> bool {
++        self.changed.is_some() && !self.active(now)
++    }
++
++    pub fn settle(&mut self) {
++        self.last = None;
++        self.changed = None;
++        self.pending_pixels = None;
++        self.transition = None;
++        self.released = false;
++    }
++
++    pub fn static_due(&self, now: Instant) -> bool {
++        self.pending_pixels.is_some_and(|t| now.saturating_duration_since(t) >= PRESENT_WAIT)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn latest_only_and_release_flush() {
++        let t = Instant::now();
++        let mut r = LiveResize::default();
++        r.state(true, t);
++        let mut requests = Vec::new();
++        for n in 0..100 {
++            let now = t + Duration::from_millis(n);
++            r.moved(now);
++            assert!(r.active(now));
++            if r.due((900 + n as i32, 600), (800, 600), now) {
++                requests.push(n);
++            }
++        }
++        assert_eq!(requests, [0, 32, 64, 96]);
++        let end = t + Duration::from_millis(100);
++        r.state(false, end);
++        assert!(r.due((999, 600), (800, 600), end));
++        assert!(!r.due((999, 600), (850, 600), end + SEND_EVERY));
++        assert!(r.active(end));
++        assert!(!r.active(end + SETTLE));
++    }
++    #[test]
++    fn drag_back_over_a_late_reply() {
++        let t = Instant::now();
++        let mut r = LiveResize::default();
++        r.state(true, t);
++        assert!(!r.due((800, 600), (800, 600), t));
++        assert!(r.due((840, 600), (800, 600), t));
++        r.state(false, t);
++        assert!(r.due((800, 600), (800, 600), t));
++        assert!(!r.due((800, 600), (840, 600), t + SEND_EVERY));
++        r.settle();
++        assert!(!r.active(t + SETTLE));
++        assert!(r.due((840, 600), (800, 600), t + SETTLE));
++    }
++    #[test]
++    fn maximize_without_a_drag_waits_for_the_repaint() {
++        let t = Instant::now();
++        let mut r = LiveResize::default();
++        r.maximize_or_restore(t);
++        assert!(r.active(t));
++        assert!(r.wait_for_layout(t + Duration::from_millis(35), false, t + Duration::from_millis(35)));
++        r.layout_arrived(t + Duration::from_millis(42));
++        assert!(r.wait_for_layout(t + Duration::from_millis(43), true, t + Duration::from_millis(43)));
++        assert!(!r.wait_for_layout(t + Duration::from_millis(58), true, t + Duration::from_millis(58)));
++        assert!(!r.wait_for_layout(t + Duration::from_millis(59), false, t + Duration::from_millis(59)));
++    }
++    #[test]
++    fn quick_restore_supersedes_maximize_and_cannot_wait_forever() {
++        let t = Instant::now();
++        let mut r = LiveResize::default();
++        r.maximize_or_restore(t);
++        assert!(r.due((1920, 1080), (1000, 650), t));
++        let back = t + Duration::from_millis(10);
++        r.maximize_or_restore(back);
++        assert!(r.due((1000, 650), (1920, 1080), back));
++        assert!(r.wait_for_layout(back, false, back));
++        assert!(!r.wait_for_layout(back + REPACK_LIMIT, false, back + REPACK_LIMIT));
++    }
++    #[test]
++    fn late_tile_repack_keeps_the_previous_picture_and_retries_once() {
++        let t = Instant::now();
++        let now = |ms| t + Duration::from_millis(ms);
++        let mut r = LiveResize::default();
++        r.maximize_or_restore(t);
++        let (desired, current) = ((1280, 1440), (1121, 717));
++        assert!(r.due(desired, current, t));
++        assert!(!r.due(desired, current, now(95)));
++        assert!(r.due(desired, current, now(108)));
++        assert!(!r.due(desired, current, now(245)));
++        assert!(r.wait_for_layout(now(185), false, now(179)));
++        assert!(r.active(now(405)));
++        r.layout_arrived(now(440));
++        assert!(r.wait_for_layout(now(480), true, now(439)));
++        assert!(!r.wait_for_layout(now(481), true, now(481)));
++    }
++    #[test]
++    fn static_desktops_can_quiesce_just_before_layout() {
++        let mut r = LiveResize::default();
++        let t = Instant::now();
++        r.maximize_or_restore(t);
++        let ack = t + Duration::from_millis(45);
++        r.layout_arrived(ack);
++        assert!(!r.wait_for_layout(ack + STATIC_LIMIT, true, ack - Duration::from_millis(2)));
++    }
++    #[test]
++    fn wait_for_new_pixels_but_not_forever() {
++        let t = Instant::now();
++        let mut r = LiveResize { pending_pixels: Some(t), ..Default::default() };
++        assert!(!r.static_due(t));
++        assert!(r.static_due(t + PRESENT_WAIT));
++        r.pending_pixels = None;
++        assert!(!r.static_due(t + SETTLE));
++    }
++}
+diff --git a/linux/screen/src/app_windows/mod.rs b/linux/screen/src/app_windows/mod.rs
+--- a/linux/screen/src/app_windows/mod.rs
++++ b/linux/screen/src/app_windows/mod.rs
+@@ -1,15 +1,20 @@
+ //! Wayland app windows viewer (`--app-windows NAME`) and launcher (`--app NAME PROGRAM`),
+ //! built on pure `calloop` + `wayland-client` + `OwnSurface` with zero GTK.
+
++mod app_icon;
++mod caption;
+ mod dispatch;
+ pub mod hub;
+ pub mod identity;
+ pub mod launch;
++mod live_resize;
+ pub mod opening;
++mod packing;
+ pub mod plan;
+ pub mod published;
+ mod screen_sync;
+ pub mod super_tap;
++mod surface_fit;
+ pub mod view;
+
+ use guesthouse_app_core::context::Context;
+diff --git a/linux/screen/src/app_windows/plan.rs b/linux/screen/src/app_windows/plan.rs
+--- a/linux/screen/src/app_windows/plan.rs
++++ b/linux/screen/src/app_windows/plan.rs
+@@ -48,7 +48,17 @@
+
+ /// The steps for `changes`, which the model has taken already. `hosted` is what the viewer shows now:
+ /// id to whether it is a popup. It is brought up to date as the steps are made.
++#[cfg(test)]
+ pub fn steps(changes: &[Change], model: &Model, hosted: &mut BTreeMap<String, bool>) -> Vec<Step> {
++    plan_changes(changes, model, hosted, false)
++}
++
++pub(super) fn plan_changes(
++    changes: &[Change],
++    model: &Model,
++    hosted: &mut BTreeMap<String, bool>,
++    preserve: bool,
++) -> Vec<Step> {
+     let mut steps = Vec::new();
+     for change in changes {
+         match change {
+@@ -60,7 +70,12 @@
+             Change::Changed { id, what } => {
+                 let Some(cell) = model.get(id) else { continue };
+                 let parent_hosted = hosted.contains_key(&cell.parent);
+-                let wanted = hosting(cell, parent_hosted);
++                // The helper temporarily covers unrelated windows to fit a
++                // maximized cell. Remapping them steals focus and breaks stacking.
++                // Only preserve existing toplevels, never create a hidden one.
++                let retained =
++                    preserve && cell.state == State::Covered && !cell.popup && hosted.get(id) == Some(&false);
++                let wanted = if retained { Hosting::Window } else { hosting(cell, parent_hosted) };
+                 let there = hosted.contains_key(id);
+                 match (there, wanted) {
+                     (false, Hosting::Not) => {}
+@@ -399,6 +414,25 @@
+ }
+
+ impl SizeFollow {
++    /// Grow promptly when an already displayed app lost its packing space.
++    /// Shrinking, failure backoff and limits keep their usual policy.
++    pub fn fit_covered(
++        &mut self,
++        need: Option<Size>,
++        screen: Size,
++        now: Instant,
++        covered: bool,
++    ) -> Option<Size> {
++        if covered
++            && let Some(n) = need
++            && (n.w > screen.w || n.h > screen.h)
++            && self.seen.is_none_or(|(prev, _)| prev != n)
++        {
++            self.seen = Some((n, now.checked_sub(GROW_STILL).unwrap_or(now)));
++        }
++        self.look(need, screen, now)
++    }
++
+     /// The size to set now, if any, given what the helper needs and the screen it has.
+     pub fn look(&mut self, need: Option<Size>, screen: Size, now: Instant) -> Option<Size> {
+         let need = need.filter(|need| need.w > 0 && need.h > 0)?;
+@@ -712,6 +746,44 @@
+         }
+     }
+
++    #[test]
++    fn maximize_keeps_both_covered_hosts_and_remaps_neither() {
++        let mut r = Rig::new();
++        let behind = window("map", rect(0, 0, 477, 430));
++        let chat = window("chat", rect(500, 0, 800, 600));
++        let edge = window("edge", rect(0, 600, 700, 400));
++        r.show(vec![behind.clone(), chat.clone(), edge.clone()]);
++        let mut apply = |cells: Vec<Cell>, width| {
++            r.seq += 1;
++            let updates = r.model.layout(&Layout { seq: r.seq, screen: Size { w: width, h: 1080 }, cells });
++            plan_changes(&updates.changes, &r.model, &mut r.hosted, true)
++        };
++        let hidden = |c: Cell| Cell { state: State::Covered, ..c };
++        let enlarged = Cell { overflow: true, cell: rect(0, 0, 1920, 1080), ..edge.clone() };
++        for steps in [
++            apply(vec![hidden(behind.clone()), hidden(chat.clone()), enlarged], 1920),
++            apply(vec![behind.clone(), chat.clone(), edge.clone()], 2800),
++        ] {
++            assert!(steps.iter().all(|s| matches!(s, Step::Screen(_) | Step::Update { .. })), "{steps:?}");
++            assert!(steps.iter().any(|s| matches!(s,Step::Update{id,what} if id=="map" && what.state)));
++        }
++        apply(vec![hidden(behind.clone()), chat.clone(), edge.clone()], 2800);
++        assert!(apply(vec![chat.clone(), edge.clone()], 2800).contains(&close_of("map")));
++        assert!(apply(vec![hidden(behind), chat, edge], 2800).is_empty());
++    }
++
++    #[test]
++    fn uncovered_windows_still_use_normal_sizing() {
++        let mut f = SizeFollow::default();
++        let small = Size { w: 3840, h: 2208 };
++        let big = Size { w: 4160, h: 2208 };
++        let now = Instant::now();
++        assert_eq!(f.fit_covered(Some(big), small, now, true), Some(big));
++        assert_eq!(f.fit_covered(Some(big), small, now, true), None);
++        assert_eq!(f.fit_covered(Some(small), big, now, true), None);
++        assert_eq!(f.fit_covered(Some(small), big, now + SHRINK_STILL, false), Some(small));
++    }
++
+     fn open(id: &str) -> Step {
+         Step::Open(id.into())
+     }
+diff --git a/linux/screen/src/app_windows/screen_sync.rs b/linux/screen/src/app_windows/screen_sync.rs
+--- a/linux/screen/src/app_windows/screen_sync.rs
++++ b/linux/screen/src/app_windows/screen_sync.rs
+@@ -42,10 +42,11 @@
+             let model = self.link.client.model();
+             (model.need(), model.screen())
+         };
++        let fixed = super::packing::fixed() && self.viewporter.is_some() && !self.outputs.is_empty();
+         let height = need.map_or(screen.h.max(floor.h), |n| n.h);
+         let (most_w, most_h) =
+             largest_at(self.machine.refresh_hz, floor.w.max(0) as u32, height.max(0) as u32);
+-        let ceiling = Size { w: most_w as i32, h: most_h as i32 };
++        let ceiling = if fixed { floor } else { Size { w: most_w as i32, h: most_h as i32 } };
+         if self.screen_said != Some((floor, ceiling)) {
+             self.screen_said = Some((floor, ceiling));
+             self.log(&format!(
+@@ -56,8 +57,9 @@
+         }
+         let step =
+             |width: i32| stepped_width(width.max(0) as u32, floor.w.max(0) as u32, ceiling.w.max(0) as u32);
+-        let stepped_need = need.map(|n| Size { w: step(n.w) as i32, ..n });
+-        let Some(size) = self.size_follow.look(stepped_need, screen, Instant::now()) else {
++        let stepped_need = if fixed { Some(floor) } else { need.map(|n| Size { w: step(n.w) as i32, ..n }) };
++        let covered = self.views.values().any(|v| v.covered());
++        let Some(size) = self.size_follow.fit_covered(stepped_need, screen, Instant::now(), covered) else {
+             return;
+         };
+         self.log(&format!("app windows: the guest's windows need a screen of {}x{}", size.w, size.h));
+@@ -73,7 +75,20 @@
+         let scale_pending = self.scale_follow.pending(guest_scale, now);
+         let mut reqs = Vec::new();
+         let mut parent_resizes = Vec::new();
++        let mut refresh = Vec::new();
+         for (&sid, view) in &mut self.views {
++            if view.covered() {
++                continue;
++            }
++            if view.uses_fit() {
++                view.scale = super::surface_fit::guest_ratio(guest_scale);
++            }
++            if view.live.settled(now) {
++                view.live.settle();
++                refresh.push(sid);
++            } else if view.live.static_due(now) {
++                refresh.push(sid);
++            }
+             let (req, resize) = view.keep_size(scale_pending);
+             if let Some(req) = req {
+                 reqs.push(req);
+@@ -91,8 +106,16 @@
+                 self.redraw_view(sid);
+             }
+         }
++        for sid in refresh {
++            self.redraw_view(sid);
++        }
+         for req in reqs {
+             self.send_request(req);
++        }
++        // The guest has a single DPI setting. Changing it on each focus switch
++        // would reflow every window, including apps on a different output.
++        if super::surface_fit::enabled() && self.viewporter.is_some() {
++            return;
+         }
+         let focused_scale = self.focused_surface.and_then(|sid| self.views.get(&sid)).map(|v| v.scale);
+         let all_scales: Vec<f64> = self.views.values().map(|v| v.scale).collect();
+diff --git a/linux/screen/src/app_windows/surface_fit.rs b/linux/screen/src/app_windows/surface_fit.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/surface_fit.rs
+@@ -0,0 +1,177 @@
++//! Preview of a host-sized application surface. Coordinates here are Wayland logical
++//! units. Window pixels belong to the guest, even when the two outputs differ.
++use crate::frames::screen_frame::Placement;
++use guesthouse_app_core::app_windows::{Point, Rect, Size, Surface};
++use std::sync::OnceLock;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) enum Mode {
++    Original,
++    Equivalent,
++    Stretch,
++}
++
++pub(super) fn mode() -> Mode {
++    static MODE: OnceLock<Mode> = OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("GUESTHOUSE_APP_PRESENTATION").as_deref() {
++        Ok("equivalent") => Mode::Equivalent,
++        Ok("stretch") => Mode::Stretch,
++        _ => Mode::Original,
++    })
++}
++
++pub(super) fn enabled() -> bool {
++    mode() != Mode::Original
++}
++
++pub(super) fn guest_ratio(percent: u32) -> f64 {
++    f64::from(percent.clamp(50, 500)) / 100.0
++}
++
++pub(super) fn compatible(frame: Size, layout: Size) -> bool {
++    frame.w > 0 && frame.h > 0 && frame == layout
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Fit {
++    pub placement: Placement,
++    pub surface: Surface,
++    pub origin: (f64, f64),
++}
++
++impl Fit {
++    pub fn new(cell: Rect, offset: Point, source: Rect, host: (i32, i32), mode: Mode) -> Option<Self> {
++        let (w, h) = host;
++        if w <= 0
++            || h <= 0
++            || cell.w <= 0
++            || cell.h <= 0
++            || source.w <= 0
++            || source.h <= 0
++            || offset.x < 0
++            || offset.y < 0
++            || offset.x > cell.w - source.w
++            || offset.y > cell.h - source.h
++        {
++            return None;
++        }
++        let factor = (f64::from(w) / f64::from(cell.w)).min(f64::from(h) / f64::from(cell.h));
++        let axis = |available: i32, full: i32, start: i32, len: i32| {
++            let extent = if mode == Mode::Stretch {
++                available
++            } else {
++                ((f64::from(full) * factor).round() as i32).clamp(1, available)
++            };
++            let lead = (available - extent) / 2;
++            let to_logical = |p: i32| (f64::from(p) * f64::from(extent) / f64::from(full)).round() as i32;
++            let left = to_logical(start).min(extent - 1);
++            let length = (to_logical(start + len) - left).max(1);
++            // Rebuild the inverse from the actual integer destination, including clipped cells.
++            let per_pixel = f64::from(length) / f64::from(len);
++            let pos = lead + left;
++            (pos, length, f64::from(pos) - f64::from(start) * per_pixel, f64::from(full) * per_pixel)
++        };
++        let (x, width, ox, sw) = axis(w, cell.w, offset.x, source.w);
++        let (y, height, oy, sh) = axis(h, cell.h, offset.y, source.h);
++        Some(Self {
++            placement: Placement { x: x as f32, y: y as f32, width, height },
++            surface: Surface { w: sw, h: sh },
++            origin: (ox, oy),
++        })
++    }
++
++    pub fn local(self, x: f64, y: f64, dragging: bool) -> Option<(Surface, f64, f64)> {
++        let p = self.placement;
++        let (left, top) = (f64::from(p.x), f64::from(p.y));
++        let (right, bottom) = (left + f64::from(p.width), top + f64::from(p.height));
++        if !x.is_finite()
++            || !y.is_finite()
++            || (!dragging && (x < left || x >= right || y < top || y >= bottom))
++        {
++            return None;
++        }
++        Some((
++            self.surface,
++            x.clamp(left, right - 1e-7) - self.origin.0,
++            y.clamp(top, bottom - 1e-7) - self.origin.1,
++        ))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use guesthouse_app_core::app_windows::{crop, pixel_length};
++    fn full(w: i32, h: i32) -> Rect {
++        Rect { x: 0, y: 0, w, h }
++    }
++
++    #[test]
++    fn different_output_sizes_and_round_trips() {
++        for (w, h) in [(1920, 1080), (1600, 900), (3440, 1440), (3840, 2160), (1024, 768), (1080, 1920)] {
++            for dst in [(1280, 720), (1536, 864), (2560, 1440), (1079, 1901), (3440, 1440), (1023, 791)] {
++                for mode in [Mode::Equivalent, Mode::Stretch] {
++                    let r = full(w, h);
++                    let fit = Fit::new(r, Point::default(), r, dst, mode).unwrap();
++                    let p = fit.placement;
++                    if mode == Mode::Stretch {
++                        assert_eq!((p.width, p.height), dst);
++                    } else {
++                        assert!(
++                            (i64::from(p.width) * i64::from(h) - i64::from(p.height) * i64::from(w)).abs()
++                                <= i64::from(w.max(h))
++                        );
++                    }
++                    for (u, v) in [(0., 0.), (0.27, 0.84), (0.5, 0.5), (0.99999, 0.99999)] {
++                        let (s, x, y) = fit
++                            .local(
++                                f64::from(p.x) + u * f64::from(p.width),
++                                f64::from(p.y) + v * f64::from(p.height),
++                                false,
++                            )
++                            .unwrap();
++                        assert!((x / s.w - u).abs() < 1e-8 && (y / s.h - v).abs() < 1e-8);
++                    }
++                }
++            }
++        }
++    }
++    #[test]
++    fn do_not_click_bars_but_finish_drags() {
++        let r = full(1920, 1080);
++        let f = Fit::new(r, Point::default(), r, (3440, 1440), Mode::Equivalent).unwrap();
++        assert_eq!((f.placement.x, f.placement.width), (440., 2560));
++        assert!(f.local(439.9, 700., false).is_none());
++        assert!(f.local(3000., 700., false).is_none());
++        assert_eq!(f.local(60., 700., true).unwrap().1, 0.);
++        assert!(f.local(f64::NAN, 10., true).is_none());
++    }
++    #[test]
++    fn crop_from_top_left_includes_offset() {
++        let cell = Rect { x: -20, y: -10, w: 800, h: 600 };
++        let c = crop(cell, Size { w: 1920, h: 1080 }).unwrap();
++        let f = Fit::new(cell, c.offset, c.source, (1200, 900), Mode::Equivalent).unwrap();
++        assert_eq!((f.placement.x, f.placement.y), (30., 15.));
++        let (s, x, y) = f.local(30., 15., false).unwrap();
++        assert_eq!((x * 800. / s.w, y * 600. / s.h), (20., 10.));
++    }
++    #[test]
++    fn reject_minimized_or_inconsistent_frames() {
++        assert!(Fit::new(full(1, 1), Point::default(), full(1, 1), (0, 10), Mode::Equivalent).is_none());
++        assert!(
++            Fit::new(full(800, 600), Point::default(), full(810, 600), (200, 200), Mode::Stretch).is_none()
++        );
++        assert!(!compatible(Size { w: 1920, h: 1080 }, Size { w: 3840, h: 2160 }));
++        assert!(!compatible(Size { w: 0, h: 0 }, Size { w: 0, h: 0 }));
++    }
++    #[test]
++    fn guest_dpi_and_host_output_are_independent() {
++        for dpi in [100, 125, 150, 175, 200] {
++            let logical = f64::from(dpi * 8) / guest_ratio(dpi);
++            assert_eq!(logical, 800.);
++            for host in [1., 1.25, 1.5, 1.75, 2.] {
++                assert_eq!(pixel_length(logical as i32, host), (800. * host) as i32);
++            }
++        }
++    }
++}
+diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows/view.rs
+--- a/linux/screen/src/app_windows/view.rs
++++ b/linux/screen/src/app_windows/view.rs
+@@ -1,6 +1,7 @@
+ //! Pure Wayland app window (`AppView`): `xdg_toplevel`, `xdg_popup` + `xdg_positioner`, and
+ //! `SecureWindow`, rendering cropped guest cells via `OwnSurface` (`place_above`) with zero GTK.
+
++use super::surface_fit::{self, Fit, Mode};
+ use crate::frames::crop::Crop;
+ use crate::frames::screen_frame::Placement;
+ use crate::frames::slot_hold::HeldFrame;
+@@ -145,6 +146,10 @@
+     pub width: i32,
+     pub height: i32,
+     pub pending_size: Option<(i32, i32)>,
++    pub(super) picture_size: Option<Size>,
++    pub(super) fit_target: Option<(i32, i32)>,
++    pub(super) icon: super::app_icon::IconState,
++    pub(super) live: super::live_resize::LiveResize,
+     pub configured: bool,
+     pub committed: bool,
+     pub presence: super::plan::Presence,
+@@ -268,6 +273,10 @@
+             width: w,
+             height: h,
+             pending_size: None,
++            picture_size: None,
++            fit_target: None,
++            icon: Default::default(),
++            live: Default::default(),
+             configured: false,
+             committed: false,
+             presence: super::plan::Presence::Up,
+@@ -315,8 +324,17 @@
+
+         let w = (f64::from(cell.cell.w.max(1)) / scale).round().max(1.0) as i32;
+         let h = (f64::from(cell.cell.h.max(1)) / scale).round().max(1.0) as i32;
+-        let parent_surf = Surface::shown(&parent.cell, scale);
+-        let place = popup_place(&cell, &parent.cell, parent_surf);
++        let parent_fit = parent.content_fit();
++        let parent_surf =
++            parent_fit.map(|f| f.surface).unwrap_or_else(|| Surface::shown(&parent.cell, scale));
++        let mut place = popup_place(&cell, &parent.cell, parent_surf);
++        let (w, h) = if let Some(f) = parent_fit {
++            place.x = place.x.saturating_add(f.origin.0.round() as i32);
++            place.y = place.y.saturating_add(f.origin.1.round() as i32);
++            (place.w.max(1), place.h.max(1))
++        } else {
++            (w, h)
++        };
+
+         let pos = wm_base.create_positioner(qh, ());
+         pos.set_size(w, h);
+@@ -361,6 +379,10 @@
+             width: w,
+             height: h,
+             pending_size: None,
++            picture_size: None,
++            fit_target: None,
++            icon: Default::default(),
++            live: Default::default(),
+             configured: false,
+             committed: false,
+             presence: super::plan::Presence::Up,
+@@ -372,6 +394,35 @@
+         }
+     }
+
++    pub(super) fn uses_fit(&self) -> bool {
++        surface_fit::enabled()
++            && !matches!(self.role, ViewRole::Secure { .. })
++            && self.parent_viewport.is_some()
++    }
++
++    fn content_fit(&self) -> Option<Fit> {
++        if !self.uses_fit() {
++            return None;
++        }
++        let shown = cell_crop(self.cell.cell, self.picture_size?)?;
++        let mode = if matches!(self.role, ViewRole::Popup { .. }) || self.live.active(Instant::now()) {
++            Mode::Stretch
++        } else {
++            surface_fit::mode()
++        };
++        Fit::new(self.cell.cell, shown.offset, shown.source, (self.width, self.height), mode)
++    }
++
++    pub(super) fn content_point(&self, x: f64, y: f64, dragging: bool) -> Option<(Surface, f64, f64)> {
++        if self.covered() {
++            return None;
++        }
++        if self.uses_fit() {
++            return self.content_fit()?.local(x, y, dragging);
++        }
++        Some((Surface::shown(&self.cell, self.scale), x, y))
++    }
++
+     pub fn wanted_size(&self) -> (i32, i32) {
+         (
+             (f64::from(self.cell.cell.w.max(1)) / self.scale).round().max(1.0) as i32,
+@@ -391,6 +442,10 @@
+             ViewRole::Toplevel { activated, .. } | ViewRole::Secure { activated, .. } => *activated,
+             ViewRole::Popup { .. } => false,
+         }
++    }
++
++    pub(super) fn covered(&self) -> bool {
++        self.uses_fit() && self.cell.state == State::Covered
+     }
+
+     pub fn is_suspended(&self) -> bool {
+@@ -417,6 +472,18 @@
+             }
+         }
+         if let Some(buf) = &self.parent_buf {
++            // Commit the existing picture and its black backing atomically. A
++            // viewport-only commit retains the last complete Windows buffer.
++            if self.uses_fit() && matches!(self.role, ViewRole::Toplevel { .. }) {
++                self.xdg_surface.set_window_geometry(0, 0, w, h);
++            }
++            let sync = self.uses_fit() && self.configured && self.live.active(Instant::now());
++            if sync {
++                self.own.subsurface.set_sync();
++                self.own.place(Placement { x: 0., y: 0., width: w, height: h }, compositor, qh);
++                self.own.surface.commit();
++                self.own.take_parent_commit();
++            }
+             if let Some(vp) = &self.parent_viewport {
+                 vp.set_destination(w, h);
+             }
+@@ -427,6 +494,9 @@
+             self.surface.attach(Some(buf), 0, 0);
+             self.surface.damage_buffer(0, 0, 1, 1);
+             self.surface.commit();
++            if sync {
++                self.own.subsurface.set_desync();
++            }
+             self.committed = true;
+         }
+     }
+@@ -441,7 +511,15 @@
+             && (w, h) != (self.width, self.height)
+         {
+             let wanted = self.wanted_size();
+-            if !asked_for((w, h), wanted, &self.wanted_lately, Instant::now()) {
++            if self.uses_fit()
++                && self.cell.resizable
++                && (self.live.active(Instant::now())
++                    || self.live.released
++                    || !asked_for((w, h), wanted, &self.wanted_lately, Instant::now()))
++            {
++                self.live.moved(Instant::now());
++                self.host_size = Some(((w, h), Instant::now()));
++            } else if !asked_for((w, h), wanted, &self.wanted_lately, Instant::now()) {
+                 self.host_size = Some(((w, h), Instant::now()));
+             }
+             self.width = w;
+@@ -485,11 +563,13 @@
+             Crop { x: shown.source.x, y: shown.source.y, width: shown.source.w, height: shown.source.h };
+         let cw = (f64::from(shown.source.w) / self.scale).round().max(1.0) as i32;
+         let ch = (f64::from(shown.source.h) / self.scale).round().max(1.0) as i32;
+-        let placement = Placement {
+-            x: 0.0,
+-            y: 0.0,
+-            width: cw.min(self.width.max(1)),
+-            height: ch.min(self.height.max(1)),
++        self.picture_size = Some(screen_size);
++        self.live.pending_pixels = None;
++        let placement = if self.uses_fit() {
++            let Some(fit) = self.content_fit() else { return };
++            fit.placement
++        } else {
++            Placement { x: 0.0, y: 0.0, width: cw.min(self.width.max(1)), height: ch.min(self.height.max(1)) }
+         };
+         let _ = self.own.show_slot(
+             frame.for_reader(),
+@@ -509,6 +589,28 @@
+         }
+     }
+
++    pub(super) fn raw_size(&self) -> (i32, i32) {
++        (pixel_length(self.width, self.scale), pixel_length(self.height, self.scale))
++    }
++
++    pub(super) fn live_request(&mut self, now: Instant) -> Option<Request> {
++        if self.covered()
++            || !self.live.active(now)
++            || !self.cell.resizable
++            || !self.configured
++            || !matches!(self.role, ViewRole::Toplevel { .. })
++        {
++            return None;
++        }
++        let target = self.fit_target.unwrap_or_else(|| self.raw_size());
++        let actual = (self.cell.cell.w, self.cell.cell.h);
++        if !self.live.due(target, actual, now) {
++            return None;
++        }
++        self.asked_size = Some((target, actual, now));
++        Some(Request::Resize { id: self.cell_id.clone(), w: target.0, h: target.1 })
++    }
++
+     /// Reconciles host window size vs guest cell size, returning `(guest_request, host_parent_resize)`.
+     pub fn keep_size(&mut self, scale_pending: bool) -> (Option<Request>, Option<(i32, i32)>) {
+         let ViewRole::Toplevel { .. } = &self.role else {
+@@ -520,7 +622,12 @@
+         let cell_px = (self.cell.cell.w, self.cell.cell.h);
+         let now = Instant::now();
+
+-        if self.asked_size.is_some_and(|(asked, _, _)| asked == cell_px) {
++        if self.live.active(now) {
++            return (self.live_request(now), None);
++        }
++        if self.asked_size.is_some_and(|(asked, _, _)| asked == cell_px)
++            || (self.uses_fit() && allocated == wanted)
++        {
+             self.asked_size = None;
+         }
+         if free && self.host_size.is_none() && allocated == wanted {
+@@ -550,8 +657,11 @@
+                 return (None, None);
+             }
+             if since.elapsed() >= SIZE_STILL && self.cell.resizable && !scale_pending {
+-                let req_px = (pixel_length(allocated.0, self.scale), pixel_length(allocated.1, self.scale));
+-                if req_px != cell_px && !self.asked_size.is_some_and(|(a, t, _)| a == req_px && t == cell_px)
++                let req_px = self.fit_target.unwrap_or_else(|| self.raw_size());
++                if req_px != cell_px
++                    && !self
++                        .asked_size
++                        .is_some_and(|(a, t, _)| a == req_px && (self.uses_fit() || t == cell_px))
+                 {
+                     self.asked_size = Some((req_px, cell_px, now));
+                     return (
+@@ -562,7 +672,9 @@
+             }
+             let answering =
+                 self.asked_size.is_some_and(|(_, t, at)| t == cell_px && at.elapsed() < GUEST_ANSWER);
+-            if since.elapsed() >= HOST_SIZE_HOLD && !answering && free {
++            // A program can clamp or refuse a size. Keep the requested host bounds while
++            // showing the confirmed pixels. Do not feed a different size back on a timer.
++            if since.elapsed() >= HOST_SIZE_HOLD && !answering && free && !self.uses_fit() {
+                 self.host_size = None;
+             }
+         } else if allocated != wanted && free {
+@@ -605,8 +717,13 @@
+
+     pub fn is_on_caption_drag(&self, x: f64, y: f64) -> bool {
+         let ViewRole::Toplevel { .. } = &self.role else { return false };
+-        let surf = Surface::shown(&self.cell, self.scale);
+-        on_drag_strip(&self.cell, surf, x, y)
++        // A compositor drag must still work while Windows is moving its
++        // crop. Do not invent guest coordinates or send clicks into a gap.
++        let anchored = self.uses_fit() && !self.is_free();
++        if anchored && super::caption::host_drag_area(x, y, self.width) {
++            return true;
++        }
++        self.content_point(x, y, false).is_some_and(|(surf, x, y)| on_drag_strip(&self.cell, surf, x, y))
+     }
+
+     pub fn update_popup_lift(&mut self) -> bool {
+diff --git a/linux/screen/src/wayland/own_surface.rs b/linux/screen/src/wayland/own_surface.rs
+--- a/linux/screen/src/wayland/own_surface.rs
++++ b/linux/screen/src/wayland/own_surface.rs
+@@ -319,6 +319,11 @@
+         had
+     }
+
++    /// A still-importing buffer can refer to another window after a repack.
++    pub fn discard_pending_crop(&mut self) {
++        self.pending_slot = None;
++    }
++
+     /// Returns `true` once after `subsurface.set_position` changed so the caller commits parent.
+     pub fn take_parent_commit(&mut self) -> bool {
+         std::mem::take(&mut self.parent_commit_needed)
+@@ -423,6 +428,24 @@
+             }
+         } else {
+             let shm = shm.ok_or("no wl_shm")?;
++            // A continuous resize can produce hundreds of crop rectangles.
++            // Retain only the current crop per slot. Bound buffers remain alive
++            // through BufferHolds until the compositor releases each one.
++            if cut_rect.is_some() {
++                let stale: Vec<_> = self
++                    .cached_buffers
++                    .keys()
++                    .filter(|k| k.slot == key.slot && k.crop_w > 0)
++                    .copied()
++                    .collect();
++                for old in stale {
++                    if let Some(buf) = self.cached_buffers.remove(&old)
++                        && let Some(dead) = self.holds.retire(buf.id(), buf)
++                    {
++                        dead.destroy();
++                    }
++                }
++            }
+             let buf = create_shm_slot_buffer(shm, &slot.file, d, cut_rect, qh)?;
+             self.cached_buffers.insert(key, buf.clone());
+             buf

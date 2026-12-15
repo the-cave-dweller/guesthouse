@@ -1,0 +1,21 @@
+api = 1
+id = "app-fit"
+name = "Plasma Desktop Integration for Windows"
+description = "Run Windows apps as individual Plasma windows with native cursor, live resizing and monitor-aware scaling. Requires App Windows and Wayland."
+version = "0.1.8"
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "fit"
+kind = "choice"
+label = "Window fit on next viewer start"
+choices = ["equivalent", "stretch"]
+default = "equivalent"
+
+[[setting]]
+key = "desktop"
+kind = "choice"
+label = "Desktop resolution on next viewer start"
+choices = ["linux", "adaptive"]
+default = "linux"

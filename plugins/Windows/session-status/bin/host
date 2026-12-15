@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Show a session change on this plugin's own row."""
+import json
+import os
+import socket
+
+plugin = "session-status"
+with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
+    link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    send("hello", v=1, plugin=plugin)
+    hello = json.loads(link.recv(65536))
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != plugin
+            or hello["machine"].get("id") != os.environ["GUESTHOUSE_MACHINE"]
+            or hello["machine"].get("os") != "windows" or "events" not in hello["granted"]):
+        send("status", level="warn", text="Select a Windows machine and allow session events.")
+        raise SystemExit
+    labels = {"signed-in": "Signed in", "nobody-signed-in": "Waiting for sign-in"}
+    send("subscribe", id=1, kinds=[*labels, "stopping", "stopped"])
+    while packet := link.recv(65536):
+        message = json.loads(packet)
+        if message["t"] == "revoked" or (message["t"] == "answer" and not message["ok"]):
+            break
+        if message["t"] == "event":
+            event = message["kind"]
+            if event in ("stopping", "stopped"):
+                break
+            if event in labels:
+                send("status", level="ok", text=labels[event])

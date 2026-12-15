@@ -8,7 +8,7 @@
 
 Windows, Ubuntu, Android, and macOS guests running real 3D, compute, and hardware video on your primary graphics card, without VFIO passthrough, dummy plugs, or losing your desktop display.
 
-[Website](https://guesthouse.ruxn.com) · [Packages](https://pkg.ruxn.com) · [Download](https://guesthouse.ruxn.com/#download) · [Card Support](docs/card-support.md) · [Architecture](ARCHITECTURE.md) · [Enterprise](https://ruxn.com/enterprise/) · [Discord](https://discord.gg/rN3VARayZV)
+[Website](https://guesthouse.ruxn.com) · [Packages](https://pkg.ruxn.com) · [Download](https://guesthouse.ruxn.com/#download) · [Card Support](docs/card-support.md) · [Architecture](ARCHITECTURE.md) · [Enterprise](https://ruxn.com/enterprise/) · [Discord](https://discord.gg/rN3VARayZV) · [Plugins](plugins/README.md)
 
 [![Checks](https://img.shields.io/github/actions/workflow/status/ruxnlabs/guesthouse/checks.yml?branch=main&style=flat-square&label=checks)](https://github.com/ruxnlabs/guesthouse/actions/workflows/checks.yml)
 [![Release](https://img.shields.io/github/v/release/ruxnlabs/guesthouse?style=flat-square&label=linux&color=2ea043)](https://github.com/ruxnlabs/guesthouse/releases/latest)
