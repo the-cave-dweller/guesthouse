@@ -22,8 +22,8 @@ A folder named for the plugin's id, holding:
 
 Plugins come from two folders: the app's own `plugins/` in its program folder, and yours,
 `~/.config/guesthouse/plugins/`. One of yours takes the place of the app's with the same id. A folder
-that isn't a plugin is listed with the reason, and never stops the rest. The Plugins card on a
-machine's Devices tab and `guesthouse-vm plugins install FOLDER` add one by copying its folder into
+that isn't a plugin is listed with the reason, and never stops the rest. The Plugins tab on a
+machine and `guesthouse-vm plugins install FOLDER` add one by copying its folder into
 yours, once its manifest is read and each file of its payload has the SHA-256 the manifest gives. A
 folder with a link in it is refused, as is one of more than 4096 files or 512 MiB.
 
@@ -109,7 +109,7 @@ is shown to you before you say yes.
   fits it, and a `scope`, `machine` (each machine has its own value, the default) or `app` (one value
   for every machine). A `toggle` is `true` or `false`. A `choice` has 2 to 16 `choices`, and its value
   is one of them. A `number` is a whole number, with an optional `min` and `max`. A `text` is one line,
-  of at most `longest` characters, 200 unless it says, and at most 1000. The Plugins card draws the
+  of at most `longest` characters, 200 unless it says, and at most 1000. The Plugins tab draws the
   rows under a plugin that is on for the machine: a switch, chips, or a field with Set, which checks
   what is typed against the row. `guesthouse-vm plugins set MACHINE PLUGIN KEY VALUE` sets one too, a
   toggle as `on` or `off`. Guesthouse keeps a machine's values in its `plugins.json`, and the app's in
@@ -172,7 +172,7 @@ first import.
 What the program prints, on both outputs, is the plugin's log,
 `~/.local/state/guesthouse/plugin-logs/MACHINE/ID.log`, held to 1 MiB by keeping its start and its
 newest lines. Each start of the machine begins a new one and keeps the last beside it as `ID.log.old`.
-The Plugins card's Log button and `guesthouse-vm plugins logs` show it.
+The Plugins tab's Log button and `guesthouse-vm plugins logs` show it.
 
 When the machine stops, Guesthouse tells a plugin that subscribed to `stopped`, and closes its link;
 when the plugin is turned off, it closes the link. The program then has a second to end by itself,

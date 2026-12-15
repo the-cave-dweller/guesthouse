@@ -143,7 +143,15 @@ fn question(machine: &Machine, asked: &Asked) -> Option<QuestionVm> {
 
 /// The card, once what is on the shelf has been read for this machine.
 pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> Option<CardVm<DevicesRow>> {
-    let facts = state.facts.as_ref().filter(|facts| facts.machine == machine.id)?;
+    // The host discovers plugins on demand. Keep the tab reachable on the
+    // first visit, before the first read for this machine has finished.
+    let Some(facts) = state.facts.as_ref().filter(|facts| facts.machine == machine.id) else {
+        return Some(CardVm {
+            title: "Plugins".to_owned(),
+            note: "Looking for plugins…".to_owned(),
+            rows: Vec::new(),
+        });
+    };
     let free = !state.changing && asked.is_none();
     let mut rows: Vec<DevicesRow> = Vec::new();
     let mut n: u16 = 0;

@@ -393,7 +393,7 @@ fn question(card: &CardVm<DevicesRow>) -> Option<guesthouse_ui::areas::devices::
 fn a_plugin_is_added_from_a_folder_and_turned_on_only_once_the_user_says_yes() {
     let scratch = Scratch::new();
     let mut app = app_with(&scratch, machines(&scratch));
-    act(&mut app, UiAction::SelectTab(TabId::Advanced));
+    act(&mut app, UiAction::SelectTab(TabId::Plugins));
     app.update(Message::Tick);
     assert!(app.jobs.whats().contains(&"plugins w11".to_owned()), "{:?}", app.jobs.whats());
     run_jobs(&mut app);
@@ -455,7 +455,7 @@ fn a_plugin_that_is_on_has_a_row_for_each_setting_which_sets_it() {
     use guesthouse_ui::text_input::TextFieldId;
     let scratch = Scratch::new();
     let mut app = app_with(&scratch, machines(&scratch));
-    act(&mut app, UiAction::SelectTab(TabId::Advanced));
+    act(&mut app, UiAction::SelectTab(TabId::Plugins));
     app.update(Message::Tick);
     run_jobs(&mut app);
     let folder = scratch.write("download/watcher/plugin.toml", format!("{WATCHER}{SETTINGS}"));

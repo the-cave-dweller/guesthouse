@@ -458,6 +458,7 @@ pub(super) fn section_for_tab(tab: guesthouse_ui::TabId) -> Section {
         guesthouse_ui::TabId::Display
         | guesthouse_ui::TabId::Devices
         | guesthouse_ui::TabId::Apps
+        | guesthouse_ui::TabId::Plugins
         | guesthouse_ui::TabId::Advanced => Section::Overview,
     }
 }

@@ -190,7 +190,7 @@ fn made_up_plugins(app: &mut App) {
     };
     let entry = |manifest: Manifest| Entry {
         source: Source::Yours,
-        folder: format!("/home/you/.config/guesthouse/plugins/{}", manifest.id).into(),
+        folder: format!("/example/plugins/{}", manifest.id).into(),
         manifest,
     };
     let mut running = PluginRun::new(RunState::Waiting);

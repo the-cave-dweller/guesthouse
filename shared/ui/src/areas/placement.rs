@@ -83,7 +83,8 @@ pub const PLACEMENT: &[(TabId, &[CardId])] = &[
     (TabId::Network, &[NetworkMode, Forwards, NetworkAdvanced]),
     (TabId::Sharing, &[Sharing, RemoteView, RemoteAccess, Mcp]),
     (TabId::Apps, &[Apps]),
-    (TabId::Advanced, &[Icon, Guest, Security, Startup, Plugins, Machine]),
+    (TabId::Plugins, &[Plugins]),
+    (TabId::Advanced, &[Icon, Guest, Security, Startup, Machine]),
 ];
 
 /// The tabs, in the table's order.
@@ -189,7 +190,7 @@ mod tests {
             assert_eq!(tabs.iter().filter(|found| *found == tab).count(), 1, "{tab:?}");
         }
         assert_eq!(placed(Icon), Some((TabId::Advanced, 0)));
-        assert_eq!(placed(Plugins), Some((TabId::Advanced, 4)));
-        assert_eq!(placed(Machine), Some((TabId::Advanced, 5)), "dangerous things come last");
+        assert_eq!(placed(Plugins), Some((TabId::Plugins, 0)));
+        assert_eq!(placed(Machine), Some((TabId::Advanced, 4)), "dangerous things come last");
     }
 }
