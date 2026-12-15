@@ -50,8 +50,18 @@ fn row(fact: &PluginFact, free: bool) -> NoteVm<DevicesAction> {
         id: format!("plugin-{id}"),
         title: format!("{} {}", manifest.name, manifest.version),
         subtitle,
-        info: manifest.description.clone().unwrap_or_default(),
-        block: None,
+        info: format!(
+            "{} {}",
+            manifest.description.as_deref().unwrap_or_default(),
+            if fact.license.is_some() {
+                "License and notices below."
+            } else {
+                "No plugin license file included."
+            }
+        )
+        .trim()
+        .to_owned(),
+        block: fact.license.clone(),
         buttons,
     }
 }
@@ -171,6 +181,25 @@ pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> O
             button("Choose Folder", DevicesAction::AddPlugin, free, false),
         ],
     }));
+    if let Some(Asked::InstallZip { license, .. }) = asked {
+        rows.push(DevicesRow::Note(NoteVm {
+            id: "plugin-zip-license".to_owned(),
+            title: "Plugin license".to_owned(),
+            subtitle: if license.is_some() {
+                "Open the info button to read the package terms."
+            } else {
+                "No plugin license file included."
+            }
+            .to_owned(),
+            info: if license.is_some() {
+                "License and notices from this ZIP.".to_owned()
+            } else {
+                String::new()
+            },
+            block: license.clone(),
+            buttons: Vec::new(),
+        }));
+    }
     rows.extend(asked.and_then(|asked| question(machine, asked)).map(DevicesRow::Question));
     let mut n: u16 = 0;
     // In the order of `setting_rows`, which finds a row again by its index.
@@ -213,7 +242,7 @@ mod tests {
             folder_sha256: Some("0".repeat(64)),
             settings: Default::default(),
         };
-        let row = row(&PluginFact { on, run: None }, true);
+        let row = row(&PluginFact { on, run: None, license: None }, true);
         row.buttons
             .into_iter()
             .filter(|button| button.label.starts_with("Turn"))

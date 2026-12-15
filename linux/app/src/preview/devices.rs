@@ -198,6 +198,7 @@ fn made_up_plugins(app: &mut App) {
     running.said = Some(Said { level: Level::Ok, text: "Watching the screen".into() });
     let plugins = vec![
         PluginFact {
+            license: None,
             on: OnMachine {
                 entry: entry(pad_bridge()),
                 enabled: false,
@@ -209,6 +210,7 @@ fn made_up_plugins(app: &mut App) {
             run: None,
         },
         PluginFact {
+            license: None,
             on: OnMachine {
                 entry: entry(watcher.clone()),
                 enabled: true,
@@ -221,6 +223,7 @@ fn made_up_plugins(app: &mut App) {
         },
         // On, and changed since the yes: Turn On asks again, and Turn Off stays.
         PluginFact {
+            license: None,
             on: OnMachine {
                 entry: entry(Manifest { id: "changed".into(), name: "Changed".into(), ..plain.clone() }),
                 enabled: true,
@@ -233,6 +236,7 @@ fn made_up_plugins(app: &mut App) {
         },
         // On, and made for a newer Guesthouse: only Turn Off.
         PluginFact {
+            license: None,
             on: OnMachine {
                 entry: entry(Manifest { id: "newer".into(), name: "Newer".into(), ..plain }),
                 enabled: true,

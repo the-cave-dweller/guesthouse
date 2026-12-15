@@ -31,6 +31,7 @@ const READ_AGAIN_TICKS: u32 = 3;
 pub struct PluginFact {
     pub on: OnMachine,
     pub run: Option<PluginRun>,
+    pub license: Option<String>,
 }
 
 /// What was read, for one machine.
@@ -86,7 +87,8 @@ pub fn read_facts(context: &guesthouse_app_core::context::Context, machine: &Mac
         .into_iter()
         .map(|on| {
             let run = state.plugins.get(&on.entry.manifest.id).cloned();
-            PluginFact { on, run }
+            let license = license_text(&on.entry.folder);
+            PluginFact { on, run, license }
         })
         .collect();
     PluginFacts { machine: machine.id.clone(), plugins, problems: listing.problems }
@@ -141,6 +143,34 @@ pub fn changed(app: &mut App, done: Result<String, String>) {
 fn fact<'a>(app: &'a App, machine: &Machine, id: &str) -> Option<&'a PluginFact> {
     let facts = app.areas.devices.plugins.facts.as_ref().filter(|facts| facts.machine == machine.id)?;
     facts.plugins.iter().find(|fact| fact.on.entry.manifest.id == id)
+}
+
+/// License files are inert text. Never open a guest-provided URL or launch a
+/// program to display them. They are included in the approved folder digest.
+fn license_text(folder: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut notices = Vec::new();
+    let mut licensed = false;
+    for name in ["LICENSE", "LICENSE.txt", "COPYING", "NOTICE", "NOTICE.txt"] {
+        let file = folder.join(name);
+        if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let text = match std::fs::File::open(file).and_then(|f| f.take(65537).read_to_end(&mut bytes)) {
+            Ok(1..=65536) => guesthouse_basics::text::shown(&String::from_utf8_lossy(&bytes), true),
+            _ => format!("Open {name} in the package to read the original text."),
+        };
+        licensed |= !name.starts_with("NOTICE");
+        notices.push(format!("{name}\n{text}"));
+    }
+    if notices.is_empty() {
+        return None;
+    }
+    if !licensed {
+        notices.insert(0, "No plugin license file included.".to_owned());
+    }
+    Some(notices.join("\n\n"))
 }
 
 pub fn choose_zip(app: &mut App, machine: &Machine) {
@@ -198,7 +228,9 @@ pub fn review_zip(app: &mut App, id: String, result: Result<Box<Package>, String
     if !manifest.guest_ports.is_empty() || manifest.capabilities.iter().any(|c| c == "watch-screen") {
         lines.push("Guest ports and the screen mirror take effect at the next machine start.".to_owned());
     }
+    let license = license_text(package.folder());
     let question = Asked::InstallZip {
+        license,
         name: format!("{} {}", manifest.name, manifest.version),
         sentences: lines,
         sha256: package.sha256.clone(),

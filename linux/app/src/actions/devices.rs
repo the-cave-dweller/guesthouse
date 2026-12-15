@@ -66,6 +66,7 @@ pub enum Asked {
     /// Turn on a plugin the machine hasn't agreed to as it is: what it may do, in sentences, and the
     /// SHA-256 of the folder they were made from, which the yes is for.
     InstallZip {
+        license: Option<String>,
         name: String,
         sentences: Vec<String>,
         sha256: String,

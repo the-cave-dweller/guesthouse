@@ -522,6 +522,10 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
         let mut w = ZipWriter::new(std::fs::File::create(&file).unwrap());
         w.start_file("plugin.toml", SimpleFileOptions::default()).unwrap();
         w.write_all(WATCHER.as_bytes()).unwrap();
+        w.start_file("LICENSE", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"Terms for Watcher").unwrap();
+        w.start_file("NOTICE", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"Acknowledgements").unwrap();
         w.finish().unwrap();
         act(&mut app, devices(DevicesAction::AddPluginZip));
         let request = crate::view_model::build(&app).path_request.unwrap();
@@ -529,6 +533,8 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
         act(&mut app, UiAction::PathsChosen { id: request.id, paths: vec![file.clone()] });
         run_jobs(&mut app);
         let ask = question(&plugins_card(&app)).expect("review before import");
+        let terms = note(&plugins_card(&app), "plugin-zip-license").unwrap().block.clone().unwrap();
+        assert!(terms.contains("Terms for Watcher") && terms.contains("Acknowledgements"));
         assert!(ask.title.contains("Watcher") && ask.body.contains("runs as you"));
         assert!(guesthouse_app_core::plugins::listing(&app.context).find("watcher").is_none());
         std::fs::remove_file(file).unwrap();
@@ -537,6 +543,14 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
         run_jobs(&mut app);
         assert_eq!(guesthouse_app_core::plugins::listing(&app.context).find("watcher").is_some(), yes);
     }
+    assert!(
+        note(&plugins_card(&app), "plugin-watcher")
+            .unwrap()
+            .block
+            .as_deref()
+            .unwrap()
+            .contains("Terms for Watcher")
+    );
     assert_eq!(note(&plugins_card(&app), "plugin-watcher").unwrap().buttons[0].label, "Turn Off");
     act(&mut app, UiAction::SelectMachine("ubuntu".into()));
     act(&mut app, UiAction::SelectTab(TabId::Plugins));
