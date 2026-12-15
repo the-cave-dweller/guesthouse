@@ -9,6 +9,9 @@ import select
 import signal
 import socket
 import subprocess
+import sys
+
+sys.dont_write_bytecode = True
 
 PLUGIN = "app-fit"
 EVENTS = ["signed-in","nobody-signed-in","qemu-replaced","guest-restarting","stopping","stopped"]
@@ -30,6 +33,7 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
     env = {k:v for k,v in os.environ.items() if not k.startswith("GUESTHOUSE_PLUGIN")}
     env.pop("GUESTHOUSE_MACHINE",None)
     env.pop("GUESTHOUSE_TASK_BORDER",None)
+    env.pop("GUESTHOUSE_APP_CURSOR_FILE",None)
     executable=VIEWER
     if native:
         executable=Path(base)/"guesthouse-screen"
@@ -40,6 +44,8 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
     else:
         env["GUESTHOUSE_APP_PRESENTATION"]=mode
         env["GUESTHOUSE_APP_DESKTOP"]=desktop
+        if os.environ.get("GUESTHOUSE_PLUGIN_STATE"):
+            env["GUESTHOUSE_APP_CURSOR_FILE"]=str(Path(os.environ["GUESTHOUSE_PLUGIN_STATE"])/(machine+".guest-cursor"))
         if border is True:
             env["GUESTHOUSE_TASK_BORDER"]="on"
     try:
@@ -104,6 +110,11 @@ def serve(link):
     mode=safe_mode(h["settings"])
     desktop=desktop_mode(h["settings"])
     border=h["settings"].get("task_border") is True
+    integration=None
+    if os.environ.get("GUESTHOUSE_PLUGIN_STATE") and VIEWER.with_name("plasma.py").is_file():
+        from plasma import Desktop
+        integration=Desktop(machine,h["settings"])
+    reason="disabled"
     native=False
     say("subscribe",id=1,kinds=EVENTS)
     child=None
@@ -161,7 +172,9 @@ def serve(link):
 
     try:
         while True:
-            if not select.select([link],[],[],0.20 if waiting else 0.5)[0]:
+            if integration:
+                integration.tick(signed_in,status)
+            if not select.select([link],[],[],0.20 if waiting or integration and integration.enabled else 0.5)[0]:
                 follow()
                 continue
             msg=read()
@@ -172,19 +185,30 @@ def serve(link):
                 mode=safe_mode(msg["settings"])
                 desktop=desktop_mode(msg["settings"])
                 border=msg["settings"].get("task_border") is True
-                status("ok","Window fit saved for the next viewer start.")
+                if integration:
+                    integration.changed(msg["settings"])
+                    status("ok","Desktop settings saved. Viewer size options apply at next start.")
+                else:
+                    status("ok","Window fit saved for the next viewer start.")
             if tag!="event":
                 continue
             kind=msg["kind"]
             if kind in ("stopping","stopped"):
+                reason=kind
                 return
             if kind in ("guest-restarting","qemu-replaced","nobody-signed-in"):
+                if integration:
+                    integration.close(kind)
                 stop()
             elif kind=="signed-in" and not signed_in:
                 signed_in=True
                 follow()
     finally:
-        stop()
+        try:
+            if integration:
+                integration.close(reason)
+        finally:
+            stop()
 
 
 def end(*_):

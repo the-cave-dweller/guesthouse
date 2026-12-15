@@ -17,13 +17,21 @@ Si aparecen posibles archivos de controlador de Windows, comprueba el proveedor 
 ## Complementos de trabajo
 
 - **Startup Apps for Windows** necesita App Windows y una sesión de Windows iniciada. Abre **Choose Windows apps**, selecciona hasta 16 programas y acepta. Usa **Open selected apps now** para probar. Activa **Open selected apps at Windows sign-in** para abrirlos al iniciar sesión. La lista se comparte entre las cuentas de esa máquina. Usa **Clear selection** para borrarla antes de quitar el plugin. Reconectar el plugin a una sesión iniciada puede volver a abrir la selección.
-- **Work Devices for Windows** muestra los recursos con **Check work setup**. **Show manual USB controls** abre los controles de Guesthouse. **Attach** presta un USB y **Detach** lo devuelve. Lee los avisos de permisos y desmonta los discos antes de prestarlos. Deja en Linux el teclado, el ratón y los dispositivos de seguimiento y de la pantalla. Devuelve el USB antes de quitar el plugin o desde Hardware después. Apagar la máquina también lo devuelve.
+- **PC Workspace for Windows** reúne los ajustes de recursos, la revisión de dispositivos y el préstamo manual de USB. **Balanced** usa núcleos físicos distintos cuando hay capacidad y adapta la afinidad ante presión en Linux. Añade los ejecutables de tus juegos de Windows separados por comas. Los alias de pantalla y GPU se muestran en Guesthouse. Conserva en Linux el teclado, el ratón y los dispositivos de seguimiento. Desmonta los discos antes de prestarlos y devuélvelos al terminar.
 
-Los dos usan KDialog y Python 3 en Linux. El diagnóstico solo comprueba ajustes y disponibilidad en Linux. No graba contenido ni instala dispositivos virtuales.
+## Integración con Plasma
 
-## Etiquetas y actualizaciones
+Abre **Plasma Desktop Integration for Windows → Show Options** con App Windows habilitado. Incluye las ventanas Wayland y las siguientes funciones opcionales.
 
-**Display Labels for Windows** guarda un nombre para la GPU y otro para el monitor virtual por máquina. Ambos aparecen en la fila del plugin en Linux. Deja el campo vacío para volver al valor inicial. La identidad de los dispositivos en Windows queda intacta. **Refresh display status** lee la configuración de pantalla. Si cambia la respuesta del programa, conserva las etiquetas y muestra un aviso.
+- **Share Plasma appearance with Windows** sincroniza el modo claro u oscuro y el acento. Desactívalo con la sesión iniciada para recuperar los valores anteriores. **Use the Plasma cursor** se controla por separado.
+- **Open files from Dolphin in Windows** ofrece aplicaciones compatibles al hacer clic derecho. Dolphin conserva tu elección de programa. Mientras Windows está apagado se usa el programa disponible de Linux. Dentro del recurso compartido se edita el original. Fuera de él se pide permiso para enviar una copia temporal. Usa **Guardar como** para conservar los cambios.
+- **Manage shared folders** empareja las carpetas configuradas de cada sistema por función, aunque tengan distintos nombres. Una sola confirmación permite a Windows leer, modificar y borrar archivos en las subcarpetas compartidas que elijas. Para compartir archivos existentes, elige expresamente una única carpeta completa. Deja el plugin activo al apagar y volver a iniciar Windows. El mismo control permite cancelar o desvincular. Antes de desinstalar, desvincula con la sesión abierta y deja el plugin activo hasta el apagado. Se conservan los documentos.
+- **Windows apps in Plasma System Monitor** agrupa las ventanas por proceso en una página de Windows. Si el monitor estaba abierto, vuelve a abrirlo. El cierre normal permite guardar. El forzado puede perder cambios en todas las ventanas del proceso.
+- **Ctrl+Meta+Esc ends the selected app** sustituye temporalmente la función habitual de KWin. Fuerza el cierre del programa marcado en Linux o dentro de Windows. Protege el visor y la máquina. Desactívalo para recuperar el atajo original.
+
+Necesitas KDialog y Python 3. La página de procesos usa Python GObject y el módulo D-Bus de Plasma 6. El atajo también requiere Python D-Bus y para X11, Python Xlib. Las operaciones de Windows emplean comandos fijos de PowerShell con la cuenta de la sesión. Puede aparecer una terminal brevemente.
+
+## Actualizaciones
 
 Usa la misma biblioteca de máquinas y la misma carpeta de configuración al actualizar el anfitrión. Para actualizar un plugin conserva su identificador y las claves de sus ajustes. Al cambiar el paquete, revisa y confirma otra vez sus permisos. Si una nueva versión del anfitrión deja de aceptar el plugin, desactívalo y vuelve al visor habitual mientras se actualiza el complemento.
 

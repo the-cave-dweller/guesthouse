@@ -1,8 +1,8 @@
 api = 1
 id = "app-fit"
 name = "Plasma Desktop Integration for Windows"
-description = "Run Windows apps as individual Plasma windows with native cursor, live resizing and monitor-aware scaling. Requires App Windows and Wayland."
-version = "0.1.14"
+description = "Wayland app windows, optional color and cursor sharing, Dolphin actions and folder links. Uses the signed-in Windows account. Requires App Windows."
+version = "0.1.16"
 run = "bin/host"
 capabilities = ["events"]
 
@@ -24,4 +24,40 @@ default = "linux"
 key = "task_border"
 kind = "toggle"
 label = "Resize Task Manager via guest pointer"
+default = false
+
+[[setting]]
+key = "theme_sync"
+kind = "toggle"
+label = "Share Plasma appearance with Windows"
+default = false
+
+[[setting]]
+key = "linux_cursor"
+kind = "toggle"
+label = "Use the Plasma cursor"
+default = true
+
+[[setting]]
+key = "open_with"
+kind = "toggle"
+label = "Open files from Dolphin in Windows"
+default = false
+
+[[setting]]
+key = "folders"
+kind = "button"
+label = "Manage shared folders"
+default = false
+
+[[setting]]
+key = "monitor"
+kind = "toggle"
+label = "Windows apps in Plasma System Monitor"
+default = false
+
+[[setting]]
+key = "close_selected"
+kind = "toggle"
+label = "Ctrl+Meta+Esc ends the selected app"
 default = false
