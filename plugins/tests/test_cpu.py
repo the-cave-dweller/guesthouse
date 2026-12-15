@@ -108,3 +108,43 @@ class CpuTests(unittest.TestCase):
         self.worker = threading.Thread(target=cpu["run"], args=(b,"test"), daemon=True)
         self.worker.start()
         return a
+
+
+class BalancedTests(unittest.TestCase):
+    def test_game_balancing_and_host_pressure(self):
+        with patch.dict(cpu["Balance"].__init__.__globals__, physical_target=lambda n: "0,1,2,3"):
+            policy = cpu["Balance"](4, ({0, 1}, 2))
+        elapsed = active = guest = 0
+        def step(focus, load=5, linux=0, psi=0, n=1):
+            nonlocal elapsed, active, guest
+            for _ in range(n):
+                elapsed += 100
+                active += load + linux
+                guest += load
+                policy.sample({i: (elapsed, active, guest) for i in range(4)}, focus, psi)
+            return policy.mode
+        self.assertEqual(step(False), "Physical cores")
+        self.assertEqual(step(True), "Physical cores")
+        self.assertEqual(step(True), "Cache only")
+        self.assertEqual(step(False), "Cache only")
+        self.assertEqual(step(False, n=2), "Physical cores")
+        self.assertEqual(step(True, n=2), "Cache only")
+        self.assertEqual(step(True, load=60, n=5), "Physical cores")
+        self.assertEqual(step(True, n=11), "Physical cores")
+        self.assertEqual(step(True), "Cache only")
+        self.assertEqual(step(True, linux=50, n=3), "Startup")
+        self.assertEqual(step(False, n=14), "Startup")
+        self.assertEqual(step(False), "Physical cores")
+        self.assertEqual(step(False, psi=10, n=3), "Startup")
+
+    def test_games_use_exact_names_and_foreground_only(self):
+        names = cpu["game_names"]("test.exe, Other game.EXE, x/y.exe, *.exe, x.exe.args")
+        self.assertEqual(names, {"test.exe", "other game.exe"})
+        with patch.dict(os.environ, GUESTHOUSE_PROGRAM="/tmp"), patch.object(cpu["subprocess"],"check_output") as cmd:
+            for exe, focus, popup, expected in (("TEST.exe",True,False,True),("test.exe",False,False,False),
+                    ("test.exe",True,True,False),("test.exe.exe",True,False,False)):
+                cmd.return_value=json.dumps(dict(cells=[dict(exe=exe, focus=focus, popup=popup, state="shown")]))
+                self.assertEqual(cpu["game_focused"]("test",names),expected)
+            cmd.reset_mock()
+            self.assertFalse(cpu["game_focused"]("test",set()))
+            cmd.assert_not_called()

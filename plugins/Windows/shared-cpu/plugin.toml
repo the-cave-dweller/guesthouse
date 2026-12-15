@@ -2,7 +2,7 @@ api = 1
 id = "shared-cpu"
 name = "PC Workspace for Windows"
 description = "CPU placement, Linux memory headroom, hardware checks, local display aliases and manual USB controls. Does not rename devices in Windows."
-version = "0.2.0"
+version = "0.2.1"
 run = "bin/host"
 capabilities = ["events", "move-vcpus"]
 
@@ -10,8 +10,15 @@ capabilities = ["events", "move-vcpus"]
 key = "placement"
 kind = "choice"
 label = "CPU placement while running"
-choices = ["Startup", "Physical cores", "Prefer 3D V-Cache", "Cache only", "Other cores"]
+choices = ["Startup", "Balanced", "Physical cores", "Prefer 3D V-Cache", "Cache only", "Other cores"]
 default = "Startup"
+
+[[setting]]
+key = "games"
+kind = "text"
+label = "Windows games (.exe, comma separated)"
+longest = 1000
+default = ""
 
 [[setting]]
 key = "gpu_label"

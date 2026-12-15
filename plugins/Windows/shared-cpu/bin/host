@@ -11,6 +11,7 @@ import subprocess
 import time
 
 PLUGIN = "shared-cpu"
+BALANCED = "Balanced"
 AUTO = "Prefer 3D V-Cache"
 PHYSICAL = "Physical cores"
 MODES = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
@@ -116,14 +117,17 @@ def topology(root=Path("/sys/devices/system/cpu")):
         return None
 
 
-def counters():
+def counters(include_guest=False):
     sample = {}
     for line in Path("/proc/stat").read_text().splitlines():
         key, *fields = line.split()
         if key.startswith("cpu") and key[3:].isdigit():
             # Linux includes the guest counters in user and nice.
             ticks = [int(n) for n in fields[:8]]
-            sample[int(key[3:])] = sum(ticks), sum(ticks) - ticks[3] - ticks[4]
+            row = sum(ticks), sum(ticks) - ticks[3] - ticks[4]
+            if include_guest:
+                row += (sum(map(int, fields[8:10])),)
+            sample[int(key[3:])] = row
     return sample
 
 
@@ -157,6 +161,86 @@ class Preference:
         elif self.light >= 8:
             self.mode = "Cache only"
         return self.mode
+
+
+def game_names(text):
+    # Never pass an executable to a shell. Compare basenames only.
+    return {name.casefold() for part in text.split(",")
+            if re.fullmatch(r'[^/\\:*?"<>|\x00-\x1f]{1,240}\.exe', name := part.strip(), re.I)}
+
+
+def game_focused(machine, names):
+    program = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if not names or not program.is_absolute() or not machine or machine.startswith("-"):
+        return False
+    try:
+        raw = subprocess.check_output([program / "guesthouse-vm", "windows", machine, "--json"],
+                                      timeout=2, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        rows = json.loads(raw)["cells"]
+        return any(c.get("focus") is True and not c.get("popup") and c.get("state") == "shown"
+                   and str(c.get("exe", "")).casefold() in names for c in rows if isinstance(c, dict))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
+def pressure():
+    try:
+        row = Path("/proc/pressure/cpu").read_text().splitlines()[0]
+        return float(row.split("avg10=")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+class Balance:
+    """Prefer separate cores, free the scheduler under host contention, and
+    favor the large L3 for a selected game while its working set still fits."""
+    def __init__(self, count, layout):
+        self.layout = layout
+        self.normal = PHYSICAL if physical_target(count) else "Startup"
+        self.previous = None
+        self.hot = self.quiet = self.play = self.away = self.heavy = self.light = 0
+        self.yielding = self.gaming = self.spread = False
+        self.mode = self.normal
+
+    def sample(self, now, focused, stalled):
+        old, self.previous = self.previous, now
+        if not old or now.keys() != old.keys():
+            return
+        total = host = 0
+        for cpu, (ticks, active, guest) in now.items():
+            dt = ticks - old[cpu][0]
+            if dt <= 0:
+                continue
+            work = min(dt, max(0, active - old[cpu][1]))
+            total += work / dt
+            host += max(0, work - max(0, guest - old[cpu][2])) / dt
+        # Do not count a busy guest twice as Linux demand. PSI is a percentage
+        # of time with runnable work waiting, not a CPU utilization reading.
+        self.hot = self.hot + 1 if stalled >= 8 or host >= len(now) * .38 else 0
+        self.quiet = self.quiet + 1 if stalled < 2 and host < len(now) * .22 else 0
+        if self.hot >= 3:
+            self.yielding = True
+        elif self.quiet >= 15:
+            self.yielding = False
+        self.play = self.play + 1 if focused else 0
+        self.away = self.away + 1 if not focused else 0
+        if self.play >= 2:
+            self.gaming = True
+        elif self.away >= 3:
+            self.gaming = False
+        if self.layout:
+            fast, cores = self.layout
+            self.heavy = self.heavy + 1 if total >= cores * .85 else 0
+            self.light = self.light + 1 if total < cores * .55 else 0
+            if self.heavy >= 2:
+                self.spread = True
+            elif self.light >= 12:
+                self.spread = False
+        self.mode = self.normal
+        if self.yielding:
+            self.mode = "Startup"
+        elif self.gaming and self.layout and not self.spread and self.normal == PHYSICAL:
+            self.mode = "Cache only"
 
 
 def cpu_count(machine):
@@ -206,7 +290,8 @@ def run(link, machine):
     send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
     options = h["settings"]
     setting = options["placement"]
-    dialog = None
+    dialog = balance = None
+    names = game_names(options.get("games", ""))
     policy = Preference(topology())
     sample_at = 0.0
     # The initial session already has its configured boot policy. Do not
@@ -218,7 +303,7 @@ def run(link, machine):
     serial = 1
     next_move = report_at = 0.0
     level, summary = "ok", "Following the initial CPU placement."
-    while setting in MODES or setting in (AUTO, PHYSICAL):
+    while setting in MODES or setting in (AUTO, PHYSICAL, BALANCED):
         now = time.monotonic()
         if dialog and dialog.poll() is not None:
             if dialog.returncode:
@@ -234,6 +319,18 @@ def run(link, machine):
             except (OSError, ValueError, IndexError):
                 policy = Preference(None)
         wanted = policy.mode if setting == AUTO else setting
+        if setting == BALANCED and ready:
+            if balance is None:
+                balance = Balance(count, policy.layout)
+            if now >= sample_at:
+                try:
+                    playing = game_focused(machine, names) if policy.layout else False
+                    balance.sample(counters(True), playing, pressure())
+                except (OSError, ValueError, IndexError):
+                    balance = Balance(count, None)
+                now = time.monotonic()
+                sample_at = now + 1
+            wanted = balance.mode
         if ready and pending is None and handled != wanted and now >= next_move:
             target = physical_target(count) if wanted == PHYSICAL else MODES[wanted]
             if target is None:
@@ -254,13 +351,15 @@ def run(link, machine):
             report_at = next_move
         if ready and now >= report_at and not pending:
             prefix = f"{count} configured vCPUs. " if count else ""
+            if setting == BALANCED:
+                prefix += "Balanced · " + handled + ". "
             title = labels(options) + " · " if options.get("gpu_label") or options.get("screen_label") else ""
             send("status", level=level, text=title + prefix + summary + headroom())
             report_at = now + 30
         wake = None
         if ready:
             wake = pending[2] if pending else min(report_at, next_move if wanted != handled else report_at)
-            if setting == AUTO and policy.layout:
+            if setting == BALANCED or (setting == AUTO and policy.layout):
                 wake = min(wake, sample_at)
             wake = max(0, wake - now)
         if not select.select([link], [], [], wake)[0]:
@@ -275,6 +374,7 @@ def run(link, machine):
                 return
             if kind == "qemu-replaced":
                 ready, pending, handled = False, None, "Startup"
+                balance = None
                 policy = Preference(topology())
                 level, summary, report_at = "ok", "Following the initial CPU placement.", 0
             elif kind == "start-finished" and not ready:
@@ -288,7 +388,10 @@ def run(link, machine):
                                               stdin=subprocess.DEVNULL)
                 except OSError:
                     send("status", level="warn", text="Cannot start the setup check.")
-            if setting != options["placement"]:
+            new_names = game_names(options.get("games", ""))
+            if setting != options["placement"] or names != new_names:
+                names = new_names
+                balance = None
                 setting = options["placement"]
                 policy = Preference(topology())
                 sample_at = 0.0

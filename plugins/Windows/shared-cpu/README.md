@@ -18,3 +18,9 @@ Package the directory as a ZIP. Python 3 is required on Linux. No Windows servic
 The GPU and monitor labels appear in the plugin status. Clear the fields to reset them. Labels never identify the capture target and never change Windows device names, drivers or registry entries. A guest update can change reported device details independently of these aliases.
 
 The package retains the original `shared-cpu` identifier and `placement` setting. To migrate from older separate packages, copy any custom labels from Display Labels, return any borrowed devices and remove Display Labels and Work Devices once you have verified the new settings. A new package requires approval.
+
+## Balanced
+
+With core pinning off, this policy requests a hardware thread on each physical core when possible. After three seconds of sustained Linux work or CPU scheduling pressure it returns placement to the boot policy so Linux can migrate the VM's threads. It waits for fifteen quiet samples before narrowing again. Guests too large for distinct physical cores use startup placement. The guest processor count and memory allocation never change.
+
+To favor selected Windows games, enter their executable names separated by commas. On a processor with two L3 sizes, Balanced reads the Guesthouse App Windows list once per second and matches the focused, visible main window by exact filename. It stores no window titles. An empty list turns off these queries. Two matching samples favor the larger cache. Three misses or sustained CPU demand above the cache group's capacity return to shared placement. Cores remain available to Linux throughout. This mode does not require a display plugin. Use **Startup** before disabling to restore the original affinity while Windows is running.
