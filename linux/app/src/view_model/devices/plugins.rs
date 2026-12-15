@@ -1,5 +1,5 @@
 //! The Plugins card: a row for each plugin on this PC, with how it stands on the machine shown and how
-//! it runs, Turn On or Turn Off, its log, and Remove for the user's own, then a row to add one. A plugin
+//! it runs, Turn On or Turn Off, its log, and Remove for the user's own, with the add row first. A plugin
 //! that is on but waits for a new yes, or that this Guesthouse can't run, has both, so it can always be
 //! turned off. Under a plugin that is on comes a row for each of its settings: a switch, chips, or a
 //! field with Set. What a plugin says of itself is its own text, shown as plain text.
@@ -13,9 +13,8 @@ use guesthouse_ui::areas::devices::{
     FieldVm, NoteVm, QuestionVm, SwitchVm,
 };
 
-const NOTE: &str =
-    "Programs that work beside the machine. Each runs as you, and gets only what you said yes to.";
-const ADD_NOTE: &str = "From its folder, the one with its plugin.toml";
+const NOTE: &str = "Only install plugins you trust. Their programs run with your Linux account’s access.";
+const ADD_NOTE: &str = "Choose a ZIP to install on this machine, or add an unpacked folder.";
 
 fn button(label: &str, action: DevicesAction, enabled: bool, destructive: bool) -> ButtonVm<DevicesAction> {
     ButtonVm { label: label.to_owned(), action, enabled, destructive }
@@ -123,6 +122,13 @@ fn setting_row(
 
 fn question(machine: &Machine, asked: &Asked) -> Option<QuestionVm> {
     match asked {
+        Asked::InstallZip { name, sentences, .. } => Some(QuestionVm {
+            id: "plugin-zip-consent".to_owned(),
+            title: format!("Install {name} for {}?", machine.name),
+            body: sentences.join("\n"),
+            block: None,
+            confirm: Some(("Install and Turn On".to_owned(), false)),
+        }),
         Asked::PluginConsent { name, sentences, .. } => Some(QuestionVm {
             id: "plugin-consent".to_owned(),
             title: format!("Turn On {name} for {}?", machine.name),
@@ -154,6 +160,18 @@ pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> O
     };
     let free = !state.changing && asked.is_none();
     let mut rows: Vec<DevicesRow> = Vec::new();
+    rows.push(DevicesRow::Note(NoteVm {
+        id: "plugin-add".to_owned(),
+        title: "Add a Plugin".to_owned(),
+        subtitle: ADD_NOTE.to_owned(),
+        info: String::new(),
+        block: None,
+        buttons: vec![
+            button("Choose ZIP", DevicesAction::AddPluginZip, free, false),
+            button("Choose Folder", DevicesAction::AddPlugin, free, false),
+        ],
+    }));
+    rows.extend(asked.and_then(|asked| question(machine, asked)).map(DevicesRow::Question));
     let mut n: u16 = 0;
     // In the order of `setting_rows`, which finds a row again by its index.
     for fact in &facts.plugins {
@@ -174,15 +192,6 @@ pub fn card(machine: &Machine, state: &PluginsState, asked: Option<&Asked>) -> O
             buttons: Vec::new(),
         }));
     }
-    rows.push(DevicesRow::Note(NoteVm {
-        id: "plugin-add".to_owned(),
-        title: "Add a Plugin".to_owned(),
-        subtitle: ADD_NOTE.to_owned(),
-        info: String::new(),
-        block: None,
-        buttons: vec![button("Choose Folder", DevicesAction::AddPlugin, free, false)],
-    }));
-    rows.extend(asked.and_then(|asked| question(machine, asked)).map(DevicesRow::Question));
     Some(CardVm { title: "Plugins".to_owned(), note: NOTE.to_owned(), rows })
 }
 

@@ -507,3 +507,40 @@ fn a_plugin_that_is_on_has_a_row_for_each_setting_which_sets_it() {
     assert_eq!(saved(&app, "every"), Some(SettingValue::Number(12)));
     assert_eq!(field(&app).as_deref(), Some("12"));
 }
+
+#[test]
+fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let scratch = Scratch::new();
+    let mut app = app_with(&scratch, machines(&scratch));
+    act(&mut app, UiAction::SelectTab(TabId::Plugins));
+    app.update(Message::Tick);
+    run_jobs(&mut app);
+    for yes in [false, true] {
+        let file = scratch.path("watcher.zip");
+        let mut w = ZipWriter::new(std::fs::File::create(&file).unwrap());
+        w.start_file("plugin.toml", SimpleFileOptions::default()).unwrap();
+        w.write_all(WATCHER.as_bytes()).unwrap();
+        w.finish().unwrap();
+        act(&mut app, devices(DevicesAction::AddPluginZip));
+        let request = crate::view_model::build(&app).path_request.unwrap();
+        assert!(matches!(request.kind, guesthouse_ui::PathKind::Open { folders: false, .. }));
+        act(&mut app, UiAction::PathsChosen { id: request.id, paths: vec![file.clone()] });
+        run_jobs(&mut app);
+        let ask = question(&plugins_card(&app)).expect("review before import");
+        assert!(ask.title.contains("Watcher") && ask.body.contains("runs as you"));
+        assert!(guesthouse_app_core::plugins::listing(&app.context).find("watcher").is_none());
+        std::fs::remove_file(file).unwrap();
+        act(&mut app, devices(DevicesAction::Answer(yes)));
+        run_jobs(&mut app);
+        run_jobs(&mut app);
+        assert_eq!(guesthouse_app_core::plugins::listing(&app.context).find("watcher").is_some(), yes);
+    }
+    assert_eq!(note(&plugins_card(&app), "plugin-watcher").unwrap().buttons[0].label, "Turn Off");
+    act(&mut app, UiAction::SelectMachine("ubuntu".into()));
+    act(&mut app, UiAction::SelectTab(TabId::Plugins));
+    crate::actions::devices::plugins::read(&mut app);
+    run_jobs(&mut app);
+    assert_eq!(note(&area(&app, 1).plugins.unwrap(), "plugin-watcher").unwrap().buttons[0].label, "Turn On");
+}

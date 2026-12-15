@@ -16,6 +16,11 @@ pub fn listing(context: &Context) -> Listing {
 /// Adds the plugin in `from` to the user's plugins, in place of an earlier copy. A machine that agreed
 /// to the earlier copy asks again before it runs this one, as its files are not the ones agreed to.
 pub fn install(context: &Context, from: &Path) -> Result<Entry> {
+    if from.is_file() {
+        let package = guesthouse_plugins_core::archive::open(from)?;
+        package.manifest.fits_guesthouse(env!("CARGO_PKG_VERSION"))?;
+        return Ok(guesthouse_plugins_core::install(package.folder(), &context.paths.your_plugins())?);
+    }
     Ok(guesthouse_plugins_core::install(from, &context.paths.your_plugins())?)
 }
 

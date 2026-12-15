@@ -52,5 +52,8 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-system"
 # The monitor a window is on: GPUI names a Wayland output only by a v5 UUID of its connector's name.
 uuid = { version = "1", features = ["v5"] }
 
+[dev-dependencies]
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+
 [lints]
 workspace = true

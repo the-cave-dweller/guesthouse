@@ -16,6 +16,7 @@
 //! guest are `guest`'s, as a plugin's own programs there find their folders by them. Only the Linux host runs plugins today, so the
 //! crate has no module per host.
 
+pub mod archive;
 mod capability;
 mod consent;
 mod failure;

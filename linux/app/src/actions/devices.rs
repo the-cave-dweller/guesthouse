@@ -53,16 +53,34 @@ pub struct DevicesState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     /// Delete the machine with its disk (`owned`), or forget its entry.
-    Remove { owned: bool },
+    Remove {
+        owned: bool,
+    },
     /// A device this user can't open: the commands that give it, run as root.
-    RootStep { body: String, commands: String },
+    RootStep {
+        body: String,
+        commands: String,
+    },
     /// Attach a device this PC is using.
     AttachInUse(guesthouse_app_core::usb::UsbDevice),
     /// Turn on a plugin the machine hasn't agreed to as it is: what it may do, in sentences, and the
     /// SHA-256 of the folder they were made from, which the yes is for.
-    PluginConsent { id: String, name: String, sentences: Vec<String>, sha256: String },
+    InstallZip {
+        name: String,
+        sentences: Vec<String>,
+        sha256: String,
+    },
+    PluginConsent {
+        id: String,
+        name: String,
+        sentences: Vec<String>,
+        sha256: String,
+    },
     /// Take one of the user's plugins off every machine and delete it.
-    RemovePlugin { id: String, name: String },
+    RemovePlugin {
+        id: String,
+        name: String,
+    },
 }
 
 /// Its jobs' answers, as `Message::Devices`.
@@ -83,6 +101,7 @@ pub enum DevicesMsg {
     Plugins(Box<plugins::PluginFacts>),
     /// A plugin was added, turned on or off, or removed: what to say, or why it wasn't.
     PluginChanged(Result<String, String>),
+    PluginZip(String, Result<Box<guesthouse_plugins_core::archive::Package>, String>),
 }
 
 /// What a chooser it opened was for (`App::choose_paths`).
@@ -90,6 +109,7 @@ pub enum DevicesMsg {
 pub enum PathFor {
     /// A plugin's folder, to add.
     AddPlugin,
+    AddPluginZip(String),
 }
 
 /// The cards whose rows need the facts: they are read while a tab with one of them shows.
@@ -213,10 +233,12 @@ pub fn act(app: &mut App, action: DevicesAction) {
         DevicesAction::DetachUsb(device) if running => usb::detach(app, &machine, &device),
         // One change at a time, each read back before the next.
         DevicesAction::AddPlugin
+        | DevicesAction::AddPluginZip
         | DevicesAction::PluginOn(_)
         | DevicesAction::PluginOff(_)
         | DevicesAction::RemovePlugin(_)
             if app.areas.devices.plugins.changing => {}
+        DevicesAction::AddPluginZip => plugins::choose_zip(app, &machine),
         DevicesAction::AddPlugin => plugins::choose_folder(app),
         DevicesAction::PluginOn(plugin) => plugins::turn_on(app, &machine, &plugin),
         DevicesAction::PluginOff(plugin) => plugins::switch(app, &machine, &plugin, false, None),
@@ -305,6 +327,7 @@ fn step(app: &mut App, machine: &Machine, stepper: DevicesStepper, by: i32) {
 fn answered(app: &mut App, yes: bool) {
     let Some((id, asked)) = app.areas.devices.question.take() else { return };
     if !yes {
+        app.areas.devices.plugins.package = None;
         return;
     }
     let Some(machine) = app.entry(&id).map(|entry| entry.machine.clone()) else { return };
@@ -319,6 +342,7 @@ fn answered(app: &mut App, yes: bool) {
         }
         Asked::RootStep { .. } => {}
         Asked::AttachInUse(device) => usb::change(app, &machine, device, true),
+        Asked::InstallZip { sha256, .. } => plugins::install_zip(app, &machine, &sha256),
         Asked::PluginConsent { id, sha256, .. } => plugins::switch(app, &machine, &id, true, Some(sha256)),
         Asked::RemovePlugin { id, .. } => plugins::remove(app, id),
     }
@@ -334,6 +358,11 @@ pub fn typed(app: &mut App, field: DevicesField, value: String) {
 
 pub fn chosen(app: &mut App, what: PathFor, paths: Vec<PathBuf>) {
     match what {
+        PathFor::AddPluginZip(id) => {
+            if let Some(file) = paths.into_iter().next() {
+                plugins::open_zip(app, id, file);
+            }
+        }
         PathFor::AddPlugin => {
             if let Some(folder) = paths.into_iter().next() {
                 plugins::add(app, folder);
@@ -364,6 +393,7 @@ pub fn took(app: &mut App, msg: DevicesMsg) {
         DevicesMsg::AppOpened(app_id, done) => apps::opened(app, &app_id, done),
         DevicesMsg::Logged => {}
         DevicesMsg::Plugins(facts) => plugins::took(app, *facts),
+        DevicesMsg::PluginZip(id, result) => plugins::review_zip(app, id, result),
         DevicesMsg::PluginChanged(done) => plugins::changed(app, done),
         DevicesMsg::UsbChanged(done) => {
             if let Err(problem) = done {

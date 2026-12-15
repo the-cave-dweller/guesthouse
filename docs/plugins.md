@@ -1,5 +1,7 @@
 # Writing a plugin
 
+[Build a first plugin](../plugins/README.md) · [Guía en español](../plugins/GUIA.md)
+
 A plugin is a program of its own that works beside a machine: a bridge for a device, a viewer, a tool
 that watches the machine start and stop. Anyone can write one, in any language.
 It runs in a process of its own, never inside Guesthouse, and asks Guesthouse for what it needs over a
@@ -26,6 +28,12 @@ that isn't a plugin is listed with the reason, and never stops the rest. The Plu
 machine and `guesthouse-vm plugins install FOLDER` add one by copying its folder into
 yours, once its manifest is read and each file of its payload has the SHA-256 the manifest gives. A
 folder with a link in it is refused, as is one of more than 4096 files or 512 MiB.
+
+**Choose ZIP** reads the package in private storage, checks its manifest and Windows hashes and shows
+the requested permissions for the selected machine. **Install and Turn On** copies the reviewed files
+and enables that exact content on this machine. Cancel discards the staged files. Files may be at the
+root or in a single enclosing directory. Use Store or Deflate. Keep an uncompressed copy for development.
+Extra Windows programs are provisioned on the next machine start. [Guide](../plugins/README.md).
 
 A plugin runs on a machine only once you turn it on for that machine and say yes to what it asks for.
 The machine keeps what you agreed to in `plugins.json` beside `machine.json`, with the SHA-256 of the

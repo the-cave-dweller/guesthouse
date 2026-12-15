@@ -20,7 +20,7 @@ guesthouse-vm usb NAME list [--json]
 guesthouse-vm usb NAME attach DEVICE [--yes]
 guesthouse-vm usb NAME detach DEVICE
 guesthouse-vm plugins list [NAME] [--json]
-guesthouse-vm plugins install FOLDER
+guesthouse-vm plugins install FOLDER|PLUGIN.zip
 guesthouse-vm plugins enable NAME PLUGIN [--yes --sha256 HASH]
 guesthouse-vm plugins set NAME PLUGIN KEY VALUE
 guesthouse-vm plugins disable NAME PLUGIN
@@ -171,6 +171,8 @@ The ids are QEMU's for the device, so the app's card and `usb list` show the sam
 ## Plugins
 
 A plugin is a program of its own that works beside a machine, which anyone can write. Each is a folder with a `plugin.toml` that says what it is and what it asks for. [Writing a plugin](plugins.md) is for writing one. `plugins list` shows the plugins on this PC, the app's own and yours, and with a machine, whether each is on for it and how it runs: off, waiting for you to say yes again, running, starting again, or stopped with why, and the line its program last said. `--json` prints the same as one object, with `plugins`, a list with each plugin's id, name, version, `source` (`app` or `yours`), folder, `run` (`program`, `external` or `none`), capabilities and `settings`, and with a machine a `machine` object: `enabled`, `waits` and `unfit` (a sentence, or null), `log` and `settings`, each of its settings' value on that machine by key, and while it runs `state`, `connected`, `reason`, `status` and `socket`; and `problems`, each folder that isn't a plugin, with why. Each plugin's `settings` are its manifest's `[[setting]]` rows, each with its `key`, `label`, `kind`, `default` and `scope`, and `choices`, `min`, `max` or `longest` where it has them.
+
+A standard ZIP works as an input to `plugins install`. The command only installs files. Use `plugins enable` separately to choose a machine and approve the permissions.
 
 `plugins install FOLDER` copies a plugin's folder into yours, `~/.config/guesthouse/plugins/ID`, once its manifest and every file in it are checked, each file of its Windows payload against the SHA-256 the manifest gives it too, in place of an earlier copy. A folder with a link in it is refused. A machine that had the earlier copy on asks again, as it agreed to other files.
 

@@ -16,6 +16,7 @@ use guesthouse_app_core::plugins::{
 };
 use guesthouse_app_core::processes::running_machine;
 use guesthouse_app_core::slots;
+use guesthouse_plugins_core::archive::{self, Package};
 use guesthouse_plugins_core::{Setting, SettingKind, SettingValue, sentences};
 use guesthouse_ui::PathKind;
 use guesthouse_ui::areas::placement::{CardId, tab_of};
@@ -50,6 +51,7 @@ pub struct PluginsState {
     ticks: u32,
     /// A change is under way, so the card's buttons wait.
     pub changing: bool,
+    pub(super) package: Option<Box<Package>>,
     /// What is typed in a setting's field until it is taken, by the machine, the plugin and the key.
     pub typed: Option<Typed>,
 }
@@ -139,6 +141,98 @@ pub fn changed(app: &mut App, done: Result<String, String>) {
 fn fact<'a>(app: &'a App, machine: &Machine, id: &str) -> Option<&'a PluginFact> {
     let facts = app.areas.devices.plugins.facts.as_ref().filter(|facts| facts.machine == machine.id)?;
     facts.plugins.iter().find(|fact| fact.on.entry.manifest.id == id)
+}
+
+pub fn choose_zip(app: &mut App, machine: &Machine) {
+    let kind = PathKind::Open { folders: false, multiple: false, accept: Some("Review".to_owned()) };
+    app.choose_paths_as(
+        kind,
+        "Choose a Plugin ZIP",
+        None,
+        PathFor::Devices(super::PathFor::AddPluginZip(machine.id.clone())),
+    );
+}
+
+pub fn open_zip(app: &mut App, id: String, path: PathBuf) {
+    if app.areas.devices.plugins.changing || app.areas.devices.question.is_some() {
+        return;
+    }
+    app.areas.devices.plugins.changing = true;
+    app.jobs.spawn("review plugin ZIP".to_owned(), move |_| {
+        let result = archive::open(&path)
+            .and_then(|package| {
+                package.manifest.fits_guesthouse(env!("CARGO_PKG_VERSION"))?;
+                Ok(Box::new(package))
+            })
+            .map_err(|e| e.0);
+        Message::Devices(DevicesMsg::PluginZip(id, result))
+    });
+}
+
+pub fn review_zip(app: &mut App, id: String, result: Result<Box<Package>, String>) {
+    app.areas.devices.plugins.changing = false;
+    let package = match result {
+        Err(problem) => {
+            app.problem(problem);
+            return;
+        }
+        Ok(p) => p,
+    };
+    let Some(machine) = app.current().map(|entry| &entry.machine) else { return };
+    if machine.id != id || app.areas.devices.question.is_some() {
+        return;
+    }
+    let manifest = &package.manifest;
+    if manifest.guest.windows.is_some() && machine.kind != guesthouse_app_core::machine::Kind::Windows {
+        app.problem("This plugin requires a Windows machine.".to_owned());
+        return;
+    }
+    let mut lines = sentences(manifest);
+    lines.insert(
+        0,
+        format!("Plugin ID: {}. Installing replaces any user copy with this ID on this PC.", manifest.id),
+    );
+    if manifest.guest.windows.is_some() {
+        lines.push("Guesthouse will install the Windows component automatically at the next machine start. Check Windows for any additional prompts.".to_owned());
+    }
+    if !manifest.guest_ports.is_empty() || manifest.capabilities.iter().any(|c| c == "watch-screen") {
+        lines.push("Guest ports and the screen mirror take effect at the next machine start.".to_owned());
+    }
+    let question = Asked::InstallZip {
+        name: format!("{} {}", manifest.name, manifest.version),
+        sentences: lines,
+        sha256: package.sha256.clone(),
+    };
+    app.areas.devices.plugins.package = Some(package);
+    app.areas.devices.question = Some((id, question));
+}
+
+pub fn install_zip(app: &mut App, machine: &Machine, agreed: &str) {
+    let Some(package) = app.areas.devices.plugins.package.take() else { return };
+    if package.sha256 != agreed {
+        return;
+    }
+    let machine = machine.clone();
+    run(app, "install plugin ZIP", move |context| {
+        if guesthouse_plugins_core::folder_sha256(package.folder()).map_err(|e| e.0)? != package.sha256 {
+            return Err("The package changed. Choose the ZIP again.".to_owned());
+        }
+        let entry = install(context, package.folder()).map_err(|e| e.0)?;
+        let id = &entry.manifest.id;
+        match enable(context, &machine, id, Some(&package.sha256)).map_err(|e| e.0)? {
+            Enabling::Done => {
+                let name = &entry.manifest.name;
+                if entry.manifest.guest.windows.is_some() {
+                    Ok(format!("{name} is on. Windows installation is pending the next machine start."))
+                } else {
+                    Ok(format!("{name} is on for {}.", machine.name))
+                }
+            }
+            Enabling::Asks { .. } => {
+                Err("The installed plugin changed. Review it before turning it on.".to_owned())
+            }
+        }
+    });
 }
 
 /// Add a Plugin: the plugin's folder, the one with its `plugin.toml`.
