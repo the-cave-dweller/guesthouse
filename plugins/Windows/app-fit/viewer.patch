@@ -261,6 +261,131 @@ new file mode 100644
 +        }
 +    }
 +}
+diff --git a/linux/screen/src/app_windows/bounds.rs b/linux/screen/src/app_windows/bounds.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/bounds.rs
+@@ -0,0 +1,120 @@
++//! Keep a restored guest window within the compositor's logical bounds.
++//! Never impose the last monitor's limits on a live drag, tile or maximization.
++type Size = (i32, i32);
++
++// A normal session helper cannot reliably reposition the main Task Manager
++// window. Repeated size requests can put an old crop back over a larger frame.
++// Leave that source alone and resize the Wayland presentation instead.
++pub(super) fn host_only(exe: &str, class: &str, owner: &str) -> bool {
++    owner.is_empty()
++        && class == "TaskManagerWindow"
++        && exe.rsplit(['/', '\\']).next().is_some_and(|name| name.eq_ignore_ascii_case("Taskmgr.exe"))
++}
++
++// Let a free window shrink to the fitted picture once the drag ends. A tiled
++// or maximized surface always keeps the bounds assigned by the compositor.
++pub(super) fn fitted_size(source: Size, allocation: Size) -> Size {
++    let (w, h) = source;
++    let (x, y) = allocation;
++    if w <= 0 || h <= 0 || x <= 0 || y <= 0 {
++        return allocation;
++    }
++    let scale = (f64::from(x) / f64::from(w)).min(f64::from(y) / f64::from(h));
++    let fit = |v, limit| ((f64::from(v) * scale).round() as i32).clamp(1, limit);
++    (fit(w, x), fit(h, y))
++}
++
++#[derive(Default)]
++pub(super) struct WindowBounds {
++    pub area: Option<Size>,
++    pending: Option<u64>,
++    refused: bool,
++}
++
++impl WindowBounds {
++    pub fn limit(&self, size: Size) -> Size {
++        let Some((w, h)) = self.area else { return size };
++        let (x, y) = size;
++        if w <= 0 || h <= 0 || x <= 0 || y <= 0 || (x <= w && y <= h) {
++            return size;
++        }
++        fitted_size(size, (w, h))
++    }
++
++    pub fn sent(&mut self, ticket: u64) {
++        self.pending = Some(ticket);
++    }
++
++    pub fn answered(&mut self, ticket: u64, ok: bool) -> bool {
++        if self.pending != Some(ticket) {
++            return false;
++        }
++        self.pending = None;
++        self.refused = !ok;
++        !ok
++    }
++
++    pub fn rejected(&self) -> bool {
++        self.refused
++    }
++
++    pub fn changed(&mut self) {
++        self.pending = None;
++        self.refused = false;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn scale_only_the_task_manager_root() {
++        assert!(host_only("TASKMGR.EXE", "TaskManagerWindow", ""));
++        assert!(host_only(r"C:\Windows\System32\Taskmgr.exe", "TaskManagerWindow", ""));
++        assert!(!host_only("Taskmgr.exe", "#32770", ""));
++        assert!(!host_only("Taskmgr.exe", "TaskManagerWindow", "1"));
++        assert!(!host_only("other.exe", "TaskManagerWindow", ""));
++    }
++
++    #[test]
++    fn restored_window_tracks_the_whole_source_without_shrinking_on_each_tick() {
++        let src = (2560, 1440);
++        assert_eq!(fitted_size(src, (1152, 804)), (1152, 648));
++        assert_eq!(fitted_size(src, (2560, 1440)), src);
++        assert_eq!(fitted_size(src, (900, 480)), (853, 480));
++        for w in 500..2600 {
++            let size = fitted_size(src, (w, 1261));
++            let next = fitted_size(src, size);
++            assert!(size.0.abs_diff(next.0) <= 1 && size.1.abs_diff(next.1) <= 1);
++        }
++    }
++
++    #[test]
++    fn restore_fits_the_active_logical_work_area_without_upscaling() {
++        let mut b = WindowBounds::default();
++        assert_eq!(b.limit((1280, 2112)), (1280, 2112));
++        b.area = Some((2560, 1440));
++        assert_eq!(b.limit((1280, 2112)), (873, 1440));
++        assert_eq!(b.limit((971, 1392)), (971, 1392));
++        b.area = Some((1600, 1200));
++        assert_eq!(b.limit((971, 1392)), (837, 1200));
++        assert_eq!(b.limit((3840, 2160)), (1600, 900));
++        b.area = Some((0, 0));
++        assert_eq!(b.limit((800, 600)), (800, 600));
++    }
++
++    #[test]
++    fn old_refusals_do_not_undo_a_different_request_or_a_new_picture() {
++        let mut b = WindowBounds::default();
++        b.sent(3);
++        b.sent(4);
++        assert!(!b.answered(3, false));
++        assert!(b.answered(4, false));
++        assert!(b.rejected());
++        b.sent(5);
++        b.changed();
++        assert!(!b.answered(5, false));
++        assert!(!b.rejected());
++    }
++}
 diff --git a/linux/screen/src/app_windows/caption.rs b/linux/screen/src/app_windows/caption.rs
 new file mode 100644
 --- /dev/null
@@ -458,7 +583,21 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                      match &mut view.role {
                          ViewRole::Toplevel {
                              maximized, fullscreen, tiled: t, activated, suspended, ..
-@@ -389,6 +421,7 @@
+@@ -325,6 +357,13 @@
+                 }
+                 s.on_toplevel_state_changed(surf_id);
+             }
++            xdg_toplevel::Event::ConfigureBounds { width, height } => {
++                if let Some(view) = s.views.get_mut(&surf_id)
++                    && view.uses_fit()
++                {
++                    view.bounds.area = (width > 0 && height > 0).then_some((width, height));
++                }
++            }
+             xdg_toplevel::Event::WmCapabilities { capabilities } => {
+                 let can_min =
+                     capabilities.as_slice().as_chunks::<4>().0.iter().any(|c| {
+@@ -389,6 +428,7 @@
              s.last_preferred_scale = Some(new_scale);
              let mut resized = false;
              if let Some(view) = s.views.get_mut(&surf_id)
@@ -466,7 +605,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  && (view.scale - new_scale).abs() > 0.001
              {
                  view.scale = new_scale;
-@@ -457,6 +490,7 @@
+@@ -457,6 +497,7 @@
      ) {
          match ev {
              wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
@@ -474,7 +613,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  s.seat.last_enter_serial = serial;
                  s.seat.pointer_inside = true;
                  let sid = surface.id().protocol_id();
-@@ -466,6 +500,8 @@
+@@ -466,6 +507,8 @@
                  s.on_pointer_move(sid, surface_x, surface_y, qh);
              }
              wl_pointer::Event::Leave { .. } => {
@@ -483,7 +622,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  s.seat.pointer_inside = false;
                  s.seat.pointer_surface_id = None;
              }
-@@ -473,6 +509,20 @@
+@@ -473,6 +516,20 @@
                  s.seat.pointer_x = surface_x;
                  s.seat.pointer_y = surface_y;
                  if let Some(sid) = s.seat.pointer_surface_id {
@@ -504,7 +643,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                      s.on_pointer_move(sid, surface_x, surface_y, qh);
                  }
              }
-@@ -480,7 +530,26 @@
+@@ -480,7 +537,26 @@
                  s.seat.last_input_serial = serial;
                  let down = bs == ButtonState::Pressed;
                  let Some(sid) = s.seat.pointer_surface_id else { return };
@@ -531,7 +670,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                      let (x, y) = (s.seat.pointer_x, s.seat.pointer_y);
                      if let (Some(view), Some(seat)) = (s.views.get(&sid), &s.seat.seat) {
                          if let Some(edge) = view.resize_edge(x, y)
-@@ -492,6 +561,10 @@
+@@ -492,6 +568,10 @@
                          if view.is_on_caption_drag(x, y)
                              && let ViewRole::Toplevel { toplevel, .. } = &view.role
                          {
@@ -542,7 +681,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                              toplevel._move(seat, serial);
                              return;
                          }
-@@ -560,6 +633,7 @@
+@@ -560,6 +640,7 @@
      ) {
          if let Some(view) = s.views.get_mut(&tag.owner)
              && view.own.on_dmabuf_params_event(params, *tag, ev)
@@ -550,7 +689,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
          {
              view.own.commit_pending(s.presentation.as_ref(), &s.colour, None, qh);
          }
-@@ -616,8 +690,12 @@
+@@ -616,8 +697,12 @@
          _: &Connection,
          _: &QueueHandle<Self>,
      ) {
@@ -563,7 +702,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
          }
      }
  }
-@@ -779,6 +857,23 @@
+@@ -779,6 +864,23 @@
          hub.seat.set_cursor_shape(edge_cursor_shape(edge));
          return;
      }
@@ -711,7 +850,24 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          Ok(())
      }
 
-@@ -426,12 +443,19 @@
+@@ -341,7 +358,15 @@
+     }
+
+     pub fn send_request(&mut self, req: Request) {
+-        self.link.client.request(req);
++        if let Request::Resize { id, .. } = &req
++            && let Some(view) = self.by_cell.get(id).and_then(|sid| self.views.get_mut(sid))
++            && view.uses_fit()
++        {
++            let ticket = self.link.client.request(req);
++            view.bounds.sent(ticket);
++        } else {
++            self.link.client.request(req);
++        }
+     }
+
+     fn ensure_connections(&mut self) {
+@@ -426,12 +451,19 @@
      }
 
      fn poll_helper(&mut self) {
@@ -732,7 +888,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                          self.apply_step(step);
                      }
                  }
-@@ -441,10 +465,30 @@
+@@ -441,10 +473,46 @@
                      self.screen_said = None;
                      if matches!(status, Status::Up) {
                          self.scale_follow.link_up();
@@ -752,7 +908,24 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                      }
                      self.log(&format!("app windows: the link is {status:?}"));
                  }
-                 Update::Answered { .. } => {}
+-                Update::Answered { .. } => {}
++                Update::Answered { n, result } => {
++                    if let Ok(reply) = result {
++                        let mut dirty = None;
++                        for (&sid, view) in &mut self.views {
++                            if view.bounds.answered(n, reply.ok) {
++                                if !view.live.dragging {
++                                    view.live.settle();
++                                    dirty = Some(sid);
++                                }
++                                break;
++                            }
++                        }
++                        if let Some(sid) = dirty {
++                            self.redraw_view(sid);
++                        }
++                    }
++                }
 +            }
 +        }
 +        // A screen update can precede the cells it moved. Wait until all
@@ -763,7 +936,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              }
          }
          self.follow_screen();
-@@ -453,6 +497,11 @@
+@@ -453,6 +521,11 @@
      fn apply_step(&mut self, step: Step) {
          match step {
              Step::Restart => {
@@ -775,7 +948,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                  let ids: Vec<u32> = self.views.keys().copied().collect();
                  for sid in ids {
                      self.close_surface(sid);
-@@ -481,6 +530,9 @@
+@@ -481,6 +554,9 @@
                      && let Some(view) = self.views.get_mut(&sid)
                  {
                      view.cell = secure_cell(size);
@@ -785,7 +958,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                  }
                  let sids: Vec<u32> = self.views.keys().copied().collect();
                  for sid in sids {
-@@ -542,7 +594,11 @@
+@@ -542,7 +618,11 @@
                  self.single_pixel.as_ref(),
                  self.frac_scale_mgr.as_ref(),
                  self.decoration_mgr.as_ref(),
@@ -798,7 +971,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                  &qh,
              )
          };
-@@ -557,6 +613,7 @@
+@@ -557,6 +637,7 @@
          }
          self.by_cell.insert(cell.id.clone(), sid);
          self.views.insert(sid, view);
@@ -806,7 +979,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          self.apply_pending_parents();
          self.log(&format!("app windows: opened {} ({})", cell.id, cell.title));
      }
-@@ -564,8 +621,42 @@
+@@ -564,8 +645,43 @@
      fn update_cell(&mut self, cell: guesthouse_app_core::app_windows::Cell, what: Fields) {
          let Some(&sid) = self.by_cell.get(&cell.id) else { return };
          let mut new_app_id = None;
@@ -827,6 +1000,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
 +                // A frame-only update changes the input origin, not the pixels.
 +                // Invalidating the crop here can leave a static window without input.
 +                if view.cell.cell != cell.cell {
++                    view.bounds.changed();
 +                    view.picture_size = None;
 +                    view.own.discard_pending_crop();
 +                }
@@ -849,7 +1023,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              if what.title
                  && let ViewRole::Toplevel { toplevel, .. } = &view.role
              {
-@@ -583,6 +674,9 @@
+@@ -583,6 +699,9 @@
              if what.maximized
                  && let ViewRole::Toplevel { toplevel, maximized, .. } = &view.role
              {
@@ -859,7 +1033,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                  if *maximized {
                      toplevel.unset_maximized();
                  } else {
-@@ -607,10 +701,20 @@
+@@ -607,10 +726,20 @@
          }
          if let Some(aid) = new_app_id {
              self.published.set(sid, aid);
@@ -881,7 +1055,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
                  let wanted = view.wanted_size();
                  if view.configured && view.is_free() && (view.width, view.height) != wanted {
                      let qh = self.qh.clone();
-@@ -705,6 +809,9 @@
+@@ -705,6 +834,9 @@
      }
 
      pub(super) fn close_surface(&mut self, sid: u32) {
@@ -891,7 +1065,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          if let Some(view) = self.views.remove(&sid) {
              self.by_cell.remove(&view.cell_id);
              self.published.remove(sid);
-@@ -713,6 +820,19 @@
+@@ -713,6 +845,19 @@
              }
              if self.secure_surface == Some(sid) {
                  self.secure_surface = None;
@@ -911,7 +1085,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              }
          }
      }
-@@ -762,8 +882,23 @@
+@@ -762,8 +907,23 @@
 
          if let Some(upd) = self.gpu_socket.as_mut().and_then(FrameSource::take_cursor_update) {
              match upd {
@@ -937,7 +1111,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              }
              if let Some(sid) = self.seat.pointer_surface_id {
                  let (x, y) = (self.seat.pointer_x, self.seat.pointer_y);
-@@ -773,10 +908,25 @@
+@@ -773,10 +933,25 @@
          }
 
          let t0 = Instant::now();
@@ -965,7 +1139,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              self.latest_frame = Some(held);
              let sids: Vec<u32> = self.views.keys().copied().collect();
              for sid in sids {
-@@ -797,6 +947,38 @@
+@@ -797,6 +972,39 @@
          let pres = self.presentation.clone();
          let qh = self.qh.clone();
          if let Some(view) = self.views.get_mut(&sid) {
@@ -980,10 +1154,11 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
 +                let complete =
 +                    c.x >= 0 && c.y >= 0 && c.x.saturating_add(c.w) <= w && c.y.saturating_add(c.h) <= h;
 +                let aligned = complete
-+                    && view.fit_target.map_or_else(
-+                        || view.width.abs_diff(cw) <= 1 && view.height.abs_diff(ch) <= 1,
-+                        |(tw, th)| c.w.abs_diff(tw) <= 1 && c.h.abs_diff(th) <= 1,
-+                    );
++                    && (view.host_only()
++                        || view.fit_target.map_or_else(
++                            || view.width.abs_diff(cw) <= 1 && view.height.abs_diff(ch) <= 1,
++                            |(tw, th)| c.w.abs_diff(tw) <= 1 && c.h.abs_diff(th) <= 1,
++                        ));
 +                if !super::surface_fit::compatible(Size { w, h }, self.link.client.model().screen()) {
 +                    view.picture_size = None;
 +                    return;
@@ -1004,7 +1179,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              view.show_frame(
                  frame,
                  self.screen_size,
-@@ -808,6 +990,9 @@
+@@ -808,6 +1016,9 @@
                  sdr_nits,
                  &qh,
              );
@@ -1014,7 +1189,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          }
      }
 
-@@ -820,6 +1005,12 @@
+@@ -820,6 +1031,12 @@
              return;
          }
          self.ensure_connections();
@@ -1027,7 +1202,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          self.published.flush();
      }
 
-@@ -893,7 +1084,21 @@
+@@ -893,7 +1110,21 @@
              self.on_surface_focused(sid);
          }
          self.pending_abs = None;
@@ -1050,7 +1225,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
              && let Some(guest) = self.guest_input.as_mut()
          {
              let pos = (tablet_value(pt.x, self.screen_size.w), tablet_value(pt.y, self.screen_size.h));
-@@ -911,6 +1116,9 @@
+@@ -911,6 +1142,9 @@
      }
 
      pub(super) fn handle_key(&mut self, evdev: u32, down: bool) {
@@ -1060,7 +1235,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          for (x_code, pressed) in self.super_tap.key(evdev + 8, down) {
              self.send_guest_key(x_code.saturating_sub(8), pressed);
          }
-@@ -931,6 +1139,16 @@
+@@ -931,6 +1165,16 @@
      }
 
      pub(super) fn handle_scroll(&mut self, delta: f64, in_pixels: bool) {
@@ -1077,7 +1252,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          let steps = wheel_steps(&mut self.wheel_rest, delta, in_pixels);
          if steps == 0 {
              return;
-@@ -946,6 +1164,7 @@
+@@ -946,6 +1190,7 @@
      }
 
      pub(super) fn release_held_input(&mut self) {
@@ -1085,7 +1260,7 @@ diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/
          self.super_tap.forget();
          if let Some(guest) = self.guest_input.as_mut() {
              for &code in &self.keys_down {
-@@ -962,7 +1181,29 @@
+@@ -962,7 +1207,29 @@
 
      fn guest_point_for(&self, sid: u32, x: f64, y: f64) -> Option<guesthouse_app_core::app_windows::Point> {
          let view = self.views.get(&sid)?;
@@ -1346,11 +1521,12 @@ new file mode 100644
 diff --git a/linux/screen/src/app_windows/mod.rs b/linux/screen/src/app_windows/mod.rs
 --- a/linux/screen/src/app_windows/mod.rs
 +++ b/linux/screen/src/app_windows/mod.rs
-@@ -1,15 +1,21 @@
+@@ -1,15 +1,22 @@
  //! Wayland app windows viewer (`--app-windows NAME`) and launcher (`--app NAME PROGRAM`),
  //! built on pure `calloop` + `wayland-client` + `OwnSurface` with zero GTK.
 
 +mod app_icon;
++mod bounds;
 +mod caption;
 +mod cursor_return;
  mod dispatch;
@@ -1733,29 +1909,31 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
  use crate::frames::crop::Crop;
  use crate::frames::screen_frame::Placement;
  use crate::frames::slot_hold::HeldFrame;
-@@ -145,6 +146,10 @@
+@@ -145,6 +146,11 @@
      pub width: i32,
      pub height: i32,
      pub pending_size: Option<(i32, i32)>,
 +    pub(super) picture_size: Option<Size>,
 +    pub(super) fit_target: Option<(i32, i32)>,
++    pub(super) bounds: super::bounds::WindowBounds,
 +    pub(super) icon: super::app_icon::IconState,
 +    pub(super) live: super::live_resize::LiveResize,
      pub configured: bool,
      pub committed: bool,
      pub presence: super::plan::Presence,
-@@ -268,6 +273,10 @@
+@@ -268,6 +274,11 @@
              width: w,
              height: h,
              pending_size: None,
 +            picture_size: None,
 +            fit_target: None,
++            bounds: Default::default(),
 +            icon: Default::default(),
 +            live: Default::default(),
              configured: false,
              committed: false,
              presence: super::plan::Presence::Up,
-@@ -315,8 +324,17 @@
+@@ -315,8 +326,17 @@
 
          let w = (f64::from(cell.cell.w.max(1)) / scale).round().max(1.0) as i32;
          let h = (f64::from(cell.cell.h.max(1)) / scale).round().max(1.0) as i32;
@@ -1775,18 +1953,19 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
 
          let pos = wm_base.create_positioner(qh, ());
          pos.set_size(w, h);
-@@ -361,6 +379,10 @@
+@@ -361,6 +381,11 @@
              width: w,
              height: h,
              pending_size: None,
 +            picture_size: None,
 +            fit_target: None,
++            bounds: Default::default(),
 +            icon: Default::default(),
 +            live: Default::default(),
              configured: false,
              committed: false,
              presence: super::plan::Presence::Up,
-@@ -372,6 +394,35 @@
+@@ -372,11 +397,50 @@
          }
      }
 
@@ -1796,12 +1975,21 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
 +            && self.parent_viewport.is_some()
 +    }
 +
++    pub(super) fn host_only(&self) -> bool {
++        self.uses_fit()
++            && self.cell.resizable
++            && matches!(self.role, ViewRole::Toplevel { .. })
++            && super::bounds::host_only(&self.cell.exe, &self.cell.cls, &self.cell.owner)
++    }
++
 +    fn content_fit(&self) -> Option<Fit> {
 +        if !self.uses_fit() {
 +            return None;
 +        }
 +        let shown = cell_crop(self.cell.cell, self.picture_size?)?;
-+        let mode = if matches!(self.role, ViewRole::Popup { .. }) || self.live.active(Instant::now()) {
++        let mode = if matches!(self.role, ViewRole::Popup { .. })
++            || (self.live.active(Instant::now()) && !self.bounds.rejected() && !self.host_only())
++        {
 +            Mode::Stretch
 +        } else {
 +            surface_fit::mode()
@@ -1820,9 +2008,17 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
 +    }
 +
      pub fn wanted_size(&self) -> (i32, i32) {
-         (
+-        (
++        let size = (
              (f64::from(self.cell.cell.w.max(1)) / self.scale).round().max(1.0) as i32,
-@@ -391,6 +442,10 @@
+             (f64::from(self.cell.cell.h.max(1)) / self.scale).round().max(1.0) as i32,
+-        )
++        );
++        if self.uses_fit() && self.is_free() && self.cell.resizable { self.bounds.limit(size) } else { size }
+     }
+
+     pub fn is_free(&self) -> bool {
+@@ -391,6 +455,10 @@
              ViewRole::Toplevel { activated, .. } | ViewRole::Secure { activated, .. } => *activated,
              ViewRole::Popup { .. } => false,
          }
@@ -1833,7 +2029,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
      }
 
      pub fn is_suspended(&self) -> bool {
-@@ -417,6 +472,18 @@
+@@ -417,6 +485,27 @@
              }
          }
          if let Some(buf) = &self.parent_buf {
@@ -1842,17 +2038,26 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
 +            if self.uses_fit() && matches!(self.role, ViewRole::Toplevel { .. }) {
 +                self.xdg_surface.set_window_geometry(0, 0, w, h);
 +            }
-+            let sync = self.uses_fit() && self.configured && self.live.active(Instant::now());
++            let sync = self.uses_fit()
++                && self.configured
++                && self.live.active(Instant::now())
++                && !self.bounds.rejected();
 +            if sync {
 +                self.own.subsurface.set_sync();
-+                self.own.place(Placement { x: 0., y: 0., width: w, height: h }, compositor, qh);
++                let rect = self.content_fit().map(|f| f.placement).unwrap_or(Placement {
++                    x: 0.,
++                    y: 0.,
++                    width: w,
++                    height: h,
++                });
++                self.own.place(rect, compositor, qh);
 +                self.own.surface.commit();
 +                self.own.take_parent_commit();
 +            }
              if let Some(vp) = &self.parent_viewport {
                  vp.set_destination(w, h);
              }
-@@ -427,6 +494,9 @@
+@@ -427,6 +516,9 @@
              self.surface.attach(Some(buf), 0, 0);
              self.surface.damage_buffer(0, 0, 1, 1);
              self.surface.commit();
@@ -1862,7 +2067,27 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
              self.committed = true;
          }
      }
-@@ -441,7 +511,15 @@
+@@ -435,13 +527,34 @@
+     where
+         D: Dispatch<WlRegion, ()> + 'static,
+     {
+-        if let Some((w, h)) = self.pending_size.take()
++        let mut pending = self.pending_size.take();
++        if self.uses_fit()
++            && self.is_free()
++            && self.cell.resizable
++            && !self.live.dragging
++            && (!self.configured || self.live.transition.is_some())
++        {
++            let size = pending.unwrap_or((self.width, self.height));
++            let bounded = self.bounds.limit(size);
++            if bounded != size {
++                pending = Some(bounded);
++            }
++        }
++        if let Some((w, h)) = pending
+             && w > 0
+             && h > 0
              && (w, h) != (self.width, self.height)
          {
              let wanted = self.wanted_size();
@@ -1879,7 +2104,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
                  self.host_size = Some(((w, h), Instant::now()));
              }
              self.width = w;
-@@ -485,11 +563,13 @@
+@@ -485,11 +598,13 @@
              Crop { x: shown.source.x, y: shown.source.y, width: shown.source.w, height: shown.source.h };
          let cw = (f64::from(shown.source.w) / self.scale).round().max(1.0) as i32;
          let ch = (f64::from(shown.source.h) / self.scale).round().max(1.0) as i32;
@@ -1898,7 +2123,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
          };
          let _ = self.own.show_slot(
              frame.for_reader(),
-@@ -509,6 +589,28 @@
+@@ -509,6 +624,29 @@
          }
      }
 
@@ -1908,6 +2133,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
 +
 +    pub(super) fn live_request(&mut self, now: Instant) -> Option<Request> {
 +        if self.covered()
++            || self.host_only()
 +            || !self.live.active(now)
 +            || !self.cell.resizable
 +            || !self.configured
@@ -1927,11 +2153,25 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
      /// Reconciles host window size vs guest cell size, returning `(guest_request, host_parent_resize)`.
      pub fn keep_size(&mut self, scale_pending: bool) -> (Option<Request>, Option<(i32, i32)>) {
          let ViewRole::Toplevel { .. } = &self.role else {
-@@ -520,7 +622,12 @@
+@@ -520,7 +658,26 @@
          let cell_px = (self.cell.cell.w, self.cell.cell.h);
          let now = Instant::now();
 
 -        if self.asked_size.is_some_and(|(asked, _, _)| asked == cell_px) {
++        if self.host_only() {
++            if free
++                && !self.live.active(now)
++                && surface_fit::mode() == Mode::Equivalent
++                && cell_px == (self.cell.frame.w, self.cell.frame.h)
++            {
++                let fit = super::bounds::fitted_size(cell_px, allocated);
++                if fit.0.abs_diff(allocated.0) > 1 || fit.1.abs_diff(allocated.1) > 1 {
++                    return (None, Some(fit));
++                }
++                self.free_size = Some(allocated);
++            }
++            return (None, None);
++        }
 +        if self.live.active(now) {
 +            return (self.live_request(now), None);
 +        }
@@ -1941,7 +2181,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
              self.asked_size = None;
          }
          if free && self.host_size.is_none() && allocated == wanted {
-@@ -550,8 +657,11 @@
+@@ -550,8 +707,11 @@
                  return (None, None);
              }
              if since.elapsed() >= SIZE_STILL && self.cell.resizable && !scale_pending {
@@ -1955,7 +2195,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
                  {
                      self.asked_size = Some((req_px, cell_px, now));
                      return (
-@@ -562,7 +672,9 @@
+@@ -562,7 +722,9 @@
              }
              let answering =
                  self.asked_size.is_some_and(|(_, t, at)| t == cell_px && at.elapsed() < GUEST_ANSWER);
@@ -1966,7 +2206,7 @@ diff --git a/linux/screen/src/app_windows/view.rs b/linux/screen/src/app_windows
                  self.host_size = None;
              }
          } else if allocated != wanted && free {
-@@ -605,8 +717,13 @@
+@@ -605,8 +767,13 @@
 
      pub fn is_on_caption_drag(&self, x: f64, y: f64) -> bool {
          let ViewRole::Toplevel { .. } = &self.role else { return false };
