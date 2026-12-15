@@ -113,7 +113,7 @@ class CpuTests(unittest.TestCase):
 class BalancedTests(unittest.TestCase):
     def test_game_balancing_and_host_pressure(self):
         with patch.dict(cpu["Balance"].__init__.__globals__, physical_target=lambda n: "0,1,2,3"):
-            policy = cpu["Balance"](4, ({0, 1}, 2))
+            policy = cpu["Balance"](2, ({0, 1}, 2))
         elapsed = active = guest = 0
         def step(focus, load=5, linux=0, psi=0, n=1):
             nonlocal elapsed, active, guest
@@ -129,18 +129,44 @@ class BalancedTests(unittest.TestCase):
         self.assertEqual(step(False), "Cache only")
         self.assertEqual(step(False, n=2), "Physical cores")
         self.assertEqual(step(True, n=2), "Cache only")
-        self.assertEqual(step(True, load=60, n=5), "Physical cores")
-        self.assertEqual(step(True, n=11), "Physical cores")
+        self.assertEqual(step(True, load=60, n=5), "Startup")
+        self.assertEqual(step(True, n=11), "Startup")
         self.assertEqual(step(True), "Cache only")
         self.assertEqual(step(True, linux=50, n=3), "Startup")
         self.assertEqual(step(False, n=14), "Startup")
         self.assertEqual(step(False), "Physical cores")
         self.assertEqual(step(False, psi=10, n=3), "Startup")
 
+    def test_large_game_restores_scheduler_freedom_without_changing_cpu_count(self):
+        for layout in [None, ({0, 1, 2, 3}, 2)]:
+            with patch.dict(cpu["Balance"].__init__.__globals__, physical_target=lambda n: "0,1,2,3"):
+                policy = cpu["Balance"](4, layout)
+            for sample in range(6):
+                policy.sample({i: (sample * 100, sample * 10, sample * 9) for i in range(4)},
+                              sample < 3, 0)
+                if sample == 2:
+                    self.assertEqual(policy.mode, "Startup")
+            self.assertEqual(policy.mode, "Physical cores")
+
+    def test_no_desktop_repacking_for_game_detection(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "run-1-notes"
+            notes.mkdir()
+            sock = str(notes / "plugins/shared-cpu.sock")
+            with patch.dict(os.environ, GUESTHOUSE_PROGRAM=tmp, GUESTHOUSE_PLUGIN_SOCKET=sock), \
+                    patch.object(cpu["subprocess"], "check_output") as cmd:
+                self.assertFalse(cpu["game_focused"]("work", {"game.exe"}))
+                with (notes / "app-windows-viewer.lock").open("wb") as lock:
+                    self.assertFalse(cpu["has_window_viewer"]())
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.assertTrue(cpu["has_window_viewer"]())
+                cmd.assert_not_called()
+
     def test_games_use_exact_names_and_foreground_only(self):
         names = cpu["game_names"]("test.exe, Other game.EXE, x/y.exe, *.exe, x.exe.args")
         self.assertEqual(names, {"test.exe", "other game.exe"})
-        with patch.dict(os.environ, GUESTHOUSE_PROGRAM="/tmp"), patch.object(cpu["subprocess"],"check_output") as cmd:
+        with patch.dict(os.environ, GUESTHOUSE_PROGRAM="/tmp"), patch.object(cpu["subprocess"],"check_output") as cmd, patch.dict(cpu["game_focused"].__globals__, has_window_viewer=lambda: True):
             for exe, focus, popup, expected in (("TEST.exe",True,False,True),("test.exe",False,False,False),
                     ("test.exe",True,True,False),("test.exe.exe",True,False,False)):
                 cmd.return_value=json.dumps(dict(cells=[dict(exe=exe, focus=focus, popup=popup, state="shown")]))

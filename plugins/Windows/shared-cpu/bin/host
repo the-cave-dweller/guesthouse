@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Per-machine work setup. All live CPU moves go through the plugin API."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,39 @@ def audio(kind):
     return "available" if endpoints else "none found"
 
 
-def report(vm, machine):
+def memory_plan(data, spanish):
+    """Explain both limits using the same inventory that Hardware validated."""
+    p = data.get("memory_plan")
+    keys = ("total_mib", "available_mib", "keep_mib", "io_mib", "ceiling_gib", "configured_gib")
+    if not isinstance(p, dict) or any(type(p.get(k)) is not int or p[k] < 0 for k in keys):
+        return []
+    total, available, keep, io, limit, configured = (p[k] for k in keys)
+    if not total or available > total or limit * 1024 > total or not configured:
+        return []
+    # A running VM may already have returned some pages. Counting the configured
+    # size as free again would double count those pages. This estimate uses only
+    # Linux's available memory and keeps the desktop and GPU allowances intact.
+    budget = min(limit, max(0, available - keep - io) // 1024)
+    if spanish:
+        return ["", "Dynamic RAM Handler · planificación",
+                f"Linux reconoce {total/1024:.2f} GiB y tiene {available/1024:.1f} GiB disponibles.",
+                f"Margen para Linux {keep/1024:.1f} GiB y para la GPU {io/1024:.1f} GiB.",
+                f"Valor manual guardado {configured} GiB. Máximo de hardware {limit} GiB.",
+                f"Presupuesto conservador ahora {budget} GiB, sin contar lo que devolvería esta VM.",
+                "Automático inicia con hasta la mitad de la RAM, con un máximo de 16 GiB. El crecimiento depende de Windows.",
+                "Para trabajo ligero se recomiendan al menos 16 GiB de RAM física en el equipo. Los juegos pueden necesitar más.",
+                "Esta consulta conserva tus ajustes."]
+    return ["", "Dynamic RAM Handler",
+            f"Linux sees {total/1024:.2f} GiB with {available/1024:.1f} GiB available.",
+            f"Allowances for Linux and the GPU are {keep/1024:.1f} GiB and {io/1024:.1f} GiB.",
+            f"Saved manual setting {configured} GiB. Hardware limit {limit} GiB.",
+            f"Conservative budget now {budget} GiB, excluding any RAM this VM might return.",
+            "Automatic starts with up to half the RAM, capped at 16 GiB. Further growth depends on Windows.",
+            "At least 16 GiB of host RAM is recommended for light work. Games may need more.",
+            "This check leaves settings unchanged."]
+
+
+def report(vm, machine, plan=False):
     info = json.loads(subprocess.check_output([vm, "show", machine, "--json"], timeout=8))
     if info.get("id") != machine:
         raise ValueError("Wrong machine")
@@ -38,6 +71,14 @@ def report(vm, machine):
     for label, key in keys:
         value = str(info.get(key, "unknown"))
         lines.append(f"{label} — {value}" if re.fullmatch(r"[\w .()+/-]{1,64}", value) else f"{label} — unknown")
+    if plan:
+        # Older hosts have no memory_plan field. Keep their device checks useful.
+        try:
+            data = json.loads(subprocess.check_output([vm, "plugins", "list", machine, "--json"], timeout=5))
+            language = os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG", "")
+            lines += memory_plan(data, language.lower().startswith("es"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     inputs = any(Path("/sys/class/video4linux").glob("video*"))
     lines += ["", "Linux host", "Audio output — " + audio("sinks"), "Audio input — " + audio("sources"),
               "Video device nodes — " + ("present" if inputs else "none found"),
@@ -66,11 +107,11 @@ def display_details(data, machine, settings):
     return "ok", f"{title} · {fields[0]} at {fields[1]} · Driver: {fields[2]}"
 
 
-def show_report(machine):
+def show_report(machine, plan=False):
     # Keep a modal dialog and device probes outside the placement loop.
     vm = Path(os.environ["GUESTHOUSE_PROGRAM"]) / "guesthouse-vm"
     try:
-        result = report(vm, machine)
+        result = report(vm, machine, plan)
         return subprocess.call(["kdialog", "--title", "PC Workspace", "--msgbox", result])
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
@@ -169,9 +210,29 @@ def game_names(text):
             if re.fullmatch(r'[^/\\:*?"<>|\x00-\x1f]{1,240}\.exe', name := part.strip(), re.I)}
 
 
+def has_window_viewer():
+    # Never start a helper just to sample the foreground game. Show Screen
+    # owns the unmodified Windows desktop until its viewer releases the lock.
+    socket_path = os.environ.get("GUESTHOUSE_PLUGIN_SOCKET")
+    if not socket_path:
+        return False
+    notes = Path(socket_path).parent.parent
+    if not notes.name.endswith("-notes"):
+        return False
+    try:
+        with (notes / "app-windows-viewer.lock").open("rb") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def game_focused(machine, names):
     program = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
-    if not names or not program.is_absolute() or not machine or machine.startswith("-"):
+    if not names or not program.is_absolute() or not machine or machine.startswith("-") or not has_window_viewer():
         return False
     try:
         raw = subprocess.check_output([program / "guesthouse-vm", "windows", machine, "--json"],
@@ -183,9 +244,9 @@ def game_focused(machine, names):
         return False
 
 
-def pressure():
+def pressure(resource="cpu"):
     try:
-        row = Path("/proc/pressure/cpu").read_text().splitlines()[0]
+        row = (Path("/proc/pressure") / resource).read_text().splitlines()[0]
         return float(row.split("avg10=")[1].split()[0])
     except (OSError, IndexError, ValueError):
         return 0.0
@@ -197,12 +258,18 @@ class Balance:
     def __init__(self, count, layout):
         self.layout = layout
         self.normal = PHYSICAL if physical_target(count) else "Startup"
+        # An SMT sibling is not another physical cache core. Pinning the
+        # guest onto too few cores can queue one vCPU while others are idle.
+        self.cache_fits = bool(layout and count and count <= layout[1])
         self.previous = None
         self.hot = self.quiet = self.play = self.away = self.heavy = self.light = 0
         self.yielding = self.gaming = self.spread = False
         self.mode = self.normal
 
     def sample(self, now, focused, stalled):
+        # Convert cumulative CPU counters to work over one shared interval.
+        # A CPU hotplug changes the key set, so discard that interval rather
+        # than interpreting the new counter as a burst of activity.
         old, self.previous = self.previous, now
         if not old or now.keys() != old.keys():
             return
@@ -236,11 +303,16 @@ class Balance:
                 self.spread = True
             elif self.light >= 12:
                 self.spread = False
+        # Linux contention wins over the cache preference. Startup gives the
+        # scheduler its original placement without offlining a physical CPU.
         self.mode = self.normal
         if self.yielding:
             self.mode = "Startup"
-        elif self.gaming and self.layout and not self.spread and self.normal == PHYSICAL:
-            self.mode = "Cache only"
+        elif self.gaming:
+            # Restore the user's original affinity when a game outgrows
+            # the cache group. Linux can migrate blocked vCPUs on its own.
+            self.mode = ("Cache only" if self.cache_fits and not self.spread
+                         and self.normal == PHYSICAL else "Startup")
 
 
 def cpu_count(machine):
@@ -266,6 +338,281 @@ def headroom():
     return ""
 
 
+class ReclaimPressure:
+    """Observe direct reclaim and swap writes even on a host without PSI."""
+    def __init__(self):
+        self.previous = None
+
+    def sample(self, now, path=Path("/proc/vmstat")):
+        try:
+            stats = {key: int(value) for key, value in
+                     (line.split() for line in path.read_text().splitlines())
+                     if key in ("pgscan_direct", "pswpout")}
+            current = (stats.get("pgscan_direct", 0), stats.get("pswpout", 0))
+            page = os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError):
+            self.previous = None
+            return False
+        old, self.previous = self.previous, (now, current)
+        if old is None or not 0 < now - old[0] <= 12:
+            return False
+        # Ignore lifetime counts, counter resets and background cache aging.
+        # A caller waiting for synchronous reclaim needs a prompt response.
+        scan, out = ((new - before) * page for new, before in zip(current, old[1]))
+        return scan >= 32 * 1024**2 or out >= 8 * 1024**2
+
+
+class MemoryBudget:
+    """Keep CPU requests independent from the optional memory lease."""
+    def __init__(self):
+        self.pending = None
+        self.poll = self.reduce = 0
+        self.expected = None
+        self.quiet = 0
+        self.text = ""
+        self.previous = None
+        self.alert_until = 0
+        self.settle_until = None
+        self.stable = self.game_quiet = 0
+        self.reclaim = ReclaimPressure()
+        self.probed = False
+        self.deadline = 0
+        self.prepare_until = 0
+        self.prepare_goal = None
+        self.commit_sample = None
+        self.burst_until = 0
+
+    def prepare(self, now):
+        # Some programs check installed memory before allocating anything.
+        # A click starts a bounded, one-time ramp. Never replay it on boot.
+        self.prepare_until = now + 180
+        self.prepare_goal = None
+
+    def decide(self, status, playing, now, stalls=0.0):
+        maximum, minimum = status["maximum"], status["minimum"]
+        actual, free = status["actual"], status["available"]
+        # Older controllers cannot enforce a live host margin. Leave their
+        # settings alone until both halves of the optional feature match.
+        if not {"baseline", "linux_available", "linux_margin"} <= status.keys():
+            self.text = "Update Guesthouse for adaptive RAM. "
+            return None
+        baseline = status["baseline"]
+        linux, margin = status["linux_available"], status["linux_margin"]
+        # Scale thresholds down for a small PC. A fixed 6 GiB reserve inside
+        # a 6 GiB Windows instance would prevent it from ever sharing a page.
+        initial = status.get("initial", maximum)
+        limited = status.get("growth_limited", False)
+        incremental = initial < maximum
+        # Follow a shrinking working set in small steps. Keep the same
+        # safety thresholds as the host, including after a declined probe.
+        scale = min(baseline, actual) if incremental or limited else baseline
+        reserve = min(scale // 4, 6144)
+        warn = reserve + min(1024, scale // 16)
+        idle = reserve + reserve // 2
+        step = 256 if min(baseline, actual) <= 8192 else 512
+        sudden_guest = False
+        stable = False
+        if self.previous:
+            last, old_linux, old_actual, old_free = self.previous
+            # Subtract our own moves from both deltas. A 2 GiB loan must not
+            # look like a program launching on the next five-second sample.
+            if 0 < now - last <= 12:
+                drop = old_linux - linux - max(0, actual - old_actual)
+                sudden_guest = old_free - free - max(0, old_actual - actual) >= min(1536, baseline // 8)
+                stable = drop < 512 and abs(old_free - free) < 512
+                if drop >= min(2048, margin // 4):
+                    self.alert_until = now + 20
+        self.previous = (now, linux, actual, free)
+        if linux < margin or stalls >= 1.0:
+            self.alert_until = now + 20
+        tight = now < self.alert_until
+        # Headroom is sampled *after* the current loan. Adding the full
+        # ceiling here would count pages returned to Linux a second time.
+        spare = max(0, linux - margin) // 256 * 256
+        # A peer can be waiting for an advance that Linux hasn't backed
+        # yet. Never lend the same surplus independently to both guests.
+        spare = min(spare, status.get("growth_room", spare))
+        peers = status.get("waiting_guests", 0)
+        paging = status.get("paging", False)
+        cap = min(maximum, actual + spare)
+        self.text = (f"RAM {actual}/{maximum} MiB, {free} free. "
+                     f"Linux {linux} MiB, margin {margin}. " +
+                     ("Linux busy. " if tight else ""))
+        if peers:
+            self.text += f"{peers} other guest(s) waiting. "
+        if paging:
+            self.text += "Windows paging or commit pressure. "
+        if limited:
+            self.text += "Windows did not confirm growth. Recycling confirmed pages. "
+            if self.expected and self.expected > maximum:
+                self.expected = None
+        if self.expected is not None and abs(self.expected - actual) > 1:
+            if now < self.deadline and (self.expected > actual or not (free < warn or playing or sudden_guest)):
+                return None
+            # Reconcile an overdue move against the observed size. The host
+            # independently expires stalled requests and owns the final guard.
+            self.quiet = 0
+        self.expected = None
+        # Ignore the boot spike. Adding address space before Windows has
+        # finished warming up can permanently raise its installed total.
+        if self.settle_until is None:
+            self.settle_until = now + 60
+        self.stable = self.stable + 1 if stable and not tight else 0
+        self.game_quiet = self.game_quiet + 1 if playing and stable and not (paging or tight) else 0
+        if incremental and now < self.settle_until and not tight:
+            self.text += "Waiting for startup to settle. "
+            return None
+        if now < self.prepare_until and incremental:
+            if self.prepare_goal is None:
+                # Do not spend the same still-sparse Linux pages twice.
+                self.prepare_goal = min(cap, actual + 8192)
+            goal = min(cap, self.prepare_goal)
+            if tight or peers or limited or goal <= actual:
+                self.prepare_until = 0
+            else:
+                # Each successful step has to pass the independent host and
+                # guest checks before another one can be sent.
+                self.quiet = 0
+                self.reduce = now + 90
+                self.probed = True
+                self.text += "Preparing RAM for launch. "
+                return min(goal, actual + 1024)
+        # A game can commit several GiB before it touches the first pages.
+        # Read the memory driver directly, including in full-desktop mode.
+        # Foreground-window polling here would disturb the desktop.
+        charge = status.get("committed")
+        if incremental and isinstance(charge, int) and charge > 0:
+            if self.commit_sample:
+                stamp, previous = self.commit_sample
+                if 0 < now - stamp <= 12 and charge - previous >= 512:
+                    self.burst_until = now + 60
+            self.commit_sample = now, charge
+            # The host may have had no headroom for the entire launch.
+            # A fresh low physical reading together with high commit is
+            # stronger evidence than a single transient page-out sample.
+            recovering = paging and free < reserve and charge >= actual
+            if (now < self.burst_until or recovering) and not (tight or peers):
+                self.reduce = now + 30
+                self.quiet = 0
+                # Commit may include inactive data in the page file. Limit
+                # anticipation to a short launch and a bounded extra margin.
+                need = charge + min(4096, scale // 2)
+                if cap > actual and actual < need:
+                    self.probed = True
+                    self.text += "Windows commit rising. "
+                    return min(cap, actual + 2048)
+                if free >= reserve:
+                    return None
+        if incremental and (tight or self.stable < 2) and free >= reserve:
+            cap = min(cap, initial)
+        if incremental and not self.probed and actual == initial and not (tight or peers or paging) and self.stable >= 3:
+            # Check the extra range once, after boot and only with spare RAM.
+            # A driver can accept the request yet never install the block.
+            # In that case the host withdraws the unconfirmed ceiling.
+            if cap >= actual + 512 and free >= idle and not playing:
+                self.probed = True
+                return actual + 512
+        # A foreground game merits a larger runway, not the entire address
+        # space. Long-running games often keep a stable working set.
+        game_margin = idle + min(2048, scale // 12)
+        game_low = playing and not tight and free < game_margin
+        if paging:
+            # Give back one block, then wait for a fresh counter sample.
+            # One noisy measurement must not trigger a rush to the ceiling.
+            self.quiet = 0
+            if now < self.reduce:
+                return None
+            self.reduce = now + 35
+            return min(cap, actual + step) if cap > actual else None
+        if free < warn or sudden_guest or game_low:
+            self.quiet = 0
+            self.reduce = now + 30
+            if cap <= actual:
+                self.text += "Waiting for Linux headroom. "
+                return None
+            # Give Windows a runway for a burst. Under simultaneous pressure
+            # protect both systems rather than handing the game every free page.
+            chunk = min(2048 if incremental else 4096, max(512, baseline // 4))
+            if tight:
+                chunk = min(chunk, step * 2)
+            target = min(cap, actual + chunk)
+            if target > initial:
+                self.probed = True
+            return target
+        # A full desktop has no per-game focus event. Preserve a bounded
+        # runway while the guest still has its launch allocations committed.
+        # A drop in host cache alone must not cancel the launch grace period.
+        # Real pressure and waiting guests still get a chance to reclaim.
+        if (incremental and isinstance(charge, int) and charge >= initial
+                and actual > initial and linux >= margin and not peers and stalls < 1.0
+                and actual <= charge + min(4096, scale // 2) + min(1024, baseline // 8)):
+            self.quiet = 0
+            return None
+        if playing and linux >= margin:
+            self.quiet = 0
+            # Avoid a decrease during loading. After at least half a
+            # minute of stable memory, return one small block at a time
+            # with a gap above the refill point. The host rechecks paging.
+            if (self.game_quiet >= 6 and now >= self.reduce and free >= game_margin + 512
+                    and actual - 256 >= max(minimum, baseline * 3 // 4)):
+                self.reduce = now + 30
+                self.game_quiet = 0
+                return actual - 256
+            return None
+        if playing and free < idle + step:
+            self.quiet = 0
+            return None
+        self.quiet = self.quiet + 1 if free >= idle else 0
+        extra = max(0, actual - baseline)
+        fast = extra > 0 or linux < margin
+        if not self.quiet or (now < self.reduce and linux >= margin and stalls < 1.0):
+            return None
+        if not tight and self.quiet < (2 if fast or peers else 3):
+            return None
+        # Reclaim optional growth first. Stay above the Windows floor even
+        # if Linux is struggling. A lagging guest can veto each request.
+        if extra:
+            step = min(extra, max(256, min(2048, baseline // 8)))
+        elif linux < margin:
+            step *= 2
+        # Leave enough free to avoid immediately needing another loan.
+        # Each replenishment must be visible in a fresh driver sample.
+        step = min(step, max(256, free - idle))
+        target = max(minimum, (actual - step + 255) // 256 * 256)
+        if target < actual:
+            self.reduce = now + (5 if fast else 20)
+            if not fast:
+                self.quiet = 0
+            return target
+        return None
+
+    def request(self, send, serial, now, target=None):
+        self.pending = serial
+        self.poll = now + 10
+        if target is None:
+            send("memory-status", id=serial)
+        else:
+            self.expected = target
+            self.deadline = now + 25
+            send("memory-target", id=serial, mib=target)
+
+    def answer(self, msg, now, playing):
+        self.pending = None
+        # Poll faster than the 25 s host lease. If this process exits or hangs,
+        # the host can still return memory without waiting for another command.
+        self.poll = now + 5
+        if msg.get("ok") is not True:
+            self.text = "RAM · " + (msg.get("error") or "Waiting for memory status.")[:105] + " "
+            self.quiet = 0
+            self.expected = None
+        elif "memory" in msg:
+            stalls = pressure("memory")
+            if self.reclaim.sample(now):
+                self.alert_until = now + 20
+            return self.decide(msg["memory"], playing(), now, stalls)
+        return None
+
+
 def run(link, machine):
     def send(t, **fields):
         link.sendall(json.dumps(dict(t=t, **fields)).encode())
@@ -288,7 +635,15 @@ def run(link, machine):
         send("status", level="warn", text="Windows and both session and CPU permissions are required.")
         return
     send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
+    # The standard archive has no memory permission. A switch copied from
+    # another installation must never activate an undeclared capability.
+    def budget(settings):
+        if "adjust-memory" in h["granted"] and settings.get("dynamic_memory") is True:
+            return MemoryBudget()
+        return None
+
     options = h["settings"]
+    memory = budget(options)
     setting = options["placement"]
     dialog = balance = None
     names = game_names(options.get("games", ""))
@@ -309,6 +664,14 @@ def run(link, machine):
             if dialog.returncode:
                 send("status", level="warn", text="Check KDialog and the Guesthouse version.")
             dialog = None
+        # The transport carries CPU and RAM replies on the same socket. Use
+        # unique serials so a delayed RAM reply cannot complete a CPU move.
+        if ready and memory and now >= memory.poll:
+            if memory.pending is not None:
+                memory.quiet = 0
+                memory.text = "Waiting for a RAM report. "
+            serial += 1
+            memory.request(send, serial, now)
         if ready and setting == AUTO and now >= sample_at:
             sample_at = now + 1
             try:
@@ -324,7 +687,7 @@ def run(link, machine):
                 balance = Balance(count, policy.layout)
             if now >= sample_at:
                 try:
-                    playing = game_focused(machine, names) if policy.layout else False
+                    playing = game_focused(machine, names)
                     balance.sample(counters(True), playing, pressure())
                 except (OSError, ValueError, IndexError):
                     balance = Balance(count, None)
@@ -352,15 +715,24 @@ def run(link, machine):
         if ready and now >= report_at and not pending:
             prefix = f"{count} configured vCPUs. " if count else ""
             if setting == BALANCED:
-                prefix += "Balanced · " + handled + ". "
+                if balance and balance.gaming:
+                    prefix += "Game · " + handled + ". "
+                else:
+                    prefix += "Balanced · " + handled + ". "
             title = labels(options) + " · " if options.get("gpu_label") or options.get("screen_label") else ""
-            send("status", level=level, text=title + prefix + summary + headroom())
+            ram = memory.text if memory else ""
+            # The controller already reports the shared budget. Adding raw
+            # host availability here would present two conflicting figures.
+            extra = "" if ram else headroom()
+            send("status", level=level, text=(ram + title + prefix + summary + extra)[:200])
             report_at = now + 30
         wake = None
         if ready:
             wake = pending[2] if pending else min(report_at, next_move if wanted != handled else report_at)
             if setting == BALANCED or (setting == AUTO and policy.layout):
                 wake = min(wake, sample_at)
+            if memory:
+                wake = min(wake, memory.poll)
             wake = max(0, wake - now)
         if not select.select([link], [], [], wake)[0]:
             continue
@@ -373,6 +745,7 @@ def run(link, machine):
             if kind in ("stopping", "stopped"):
                 return
             if kind == "qemu-replaced":
+                memory = budget(options)
                 ready, pending, handled = False, None, "Startup"
                 balance = None
                 policy = Preference(topology())
@@ -382,9 +755,14 @@ def run(link, machine):
                 ready = True
         elif t == "settings":
             previous, options = options, msg["settings"]
+            if previous.get("dynamic_memory") != options.get("dynamic_memory"):
+                memory = budget(options)
+            if memory and previous.get("prepare_ram", False) != options.get("prepare_ram", False):
+                memory.prepare(now)
             if options.get("check", False) != previous.get("check", False) and not dialog:
                 try:
-                    dialog = subprocess.Popen([sys.executable, __file__, "--report", machine],
+                    check = "--memory-report" if "adjust-memory" in h["granted"] else "--report"
+                    dialog = subprocess.Popen([sys.executable, __file__, check, machine],
                                               stdin=subprocess.DEVNULL)
                 except OSError:
                     send("status", level="warn", text="Cannot start the setup check.")
@@ -399,6 +777,14 @@ def run(link, machine):
         elif t == "answer":
             if msg.get("id") == 1 and msg.get("ok") is not True:
                 return
+            if memory and memory.pending is not None and msg.get("id") == memory.pending:
+                now = time.monotonic()
+                amount = memory.answer(msg, now, lambda: game_focused(machine, names))
+                if amount is not None:
+                    serial += 1
+                    memory.request(send, serial, now, amount)
+                report_at = 0
+                continue
             if pending and msg.get("id") == pending[0]:
                 handled, pending = pending[1], None
                 if msg.get("ok") is True:
@@ -411,10 +797,10 @@ def run(link, machine):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--report":
+    if len(sys.argv) == 3 and sys.argv[1] in ("--report", "--memory-report"):
         if sys.argv[2] != os.environ.get("GUESTHOUSE_MACHINE") or sys.argv[2].startswith("-"):
             raise SystemExit(2)
-        raise SystemExit(show_report(sys.argv[2]))
+        raise SystemExit(show_report(sys.argv[2], sys.argv[1] == "--memory-report"))
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
         link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
         try:
