@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1] / "Windows"
 work = runpy.run_path(str(ROOT / "work-apps/bin/host"))
-desk = runpy.run_path(str(ROOT / "desk-devices/bin/host"))
+desk = runpy.run_path(str(ROOT / "shared-cpu/bin/host"))
 
 
 class WorkTests(unittest.TestCase):
@@ -84,7 +84,7 @@ class WorkTests(unittest.TestCase):
             if args[0] == "pactl":
                 return "1 headset.monitor running"
             self.assertEqual(args, ["vm", "show", "pc", "--json"])
-            return '{"id":"pc","screen":"1920x1080","sound":"on"}'
+            return '{"id":"pc","screen":"1920x1080","sound":"on","refresh":"60 Hz","display-driver":"virtual"}'
         with patch.object(subprocess, "check_output", side_effect=answer):
             text = desk["report"]("vm", "pc")
             self.assertIn("1920x1080", text)
@@ -94,7 +94,7 @@ class WorkTests(unittest.TestCase):
 
 class LabelTests(unittest.TestCase):
     def test_changed_display_metadata_cannot_become_an_action(self):
-        plugin = runpy.run_path(str(ROOT / "display-labels/bin/host"))
+        plugin = runpy.run_path(str(ROOT / "shared-cpu/bin/host"))
         labels = {"gpu_label": "Studio", "screen_label": "Main"}
         answers = [
             {"id": "one", "screen": "3840x2160", "refresh": "165 Hz", "display-driver": "in Windows"},
@@ -103,9 +103,8 @@ class LabelTests(unittest.TestCase):
             {"id": "one", "new-schema": True},
         ]
         for item, expected in zip(answers, ("ok", "ok", "warn", "warn")):
-            with patch.object(subprocess, "check_output", return_value=json.dumps(item)) as read:
-                level, text = plugin["describe"]("vm", "one", labels)
+            with patch.object(subprocess, "run") as run:
+                level, text = plugin["display_details"](item, "one", labels)
                 self.assertEqual(level, expected)
                 self.assertTrue(text.startswith("Studio · Main"))
-                self.assertEqual(read.call_args.args[0], ["vm", "show", "one", "--json"])
-                self.assertEqual(read.call_count, 1)
+                run.assert_not_called()

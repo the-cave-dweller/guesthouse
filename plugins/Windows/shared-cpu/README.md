@@ -1,4 +1,4 @@
-# CPU Sharing for Windows
+# PC Workspace for Windows
 
 This Linux companion uses the existing Guesthouse CPU placement API. It never changes the user's vCPU count, RAM or saved pinning policy. It reads the configured count at machine start. A placement change can affect both the guest processors and QEMU's service threads.
 
@@ -10,3 +10,11 @@ This Linux companion uses the existing Guesthouse CPU placement API. It never ch
 The preference samples aggregate Linux load every second, including VM work. Thresholds are relative to the physical cores in the larger L3 group. This is a load heuristic, not a game detector or a performance guarantee. It makes no automatic move when it cannot find two different cache sizes. A host with Core Pinning enabled may restrict the startup policy. Memory availability is informational.
 
 Package the directory as a ZIP. Python 3 is required on Linux. No Windows service or new guest driver is needed.
+
+## Devices and aliases
+
+**Check work setup** opens a KDialog report with the configured display, CPU count, RAM, sound and host availability. A device node alone cannot verify camera capture. **Show manual USB controls** uses Guesthouse's own device list. Each transfer requires a user action. Return borrowed devices before removal.
+
+The GPU and monitor labels appear in the plugin status. Clear the fields to reset them. Labels never identify the capture target and never change Windows device names, drivers or registry entries. A guest update can change reported device details independently of these aliases.
+
+The package retains the original `shared-cpu` identifier and `placement` setting. To migrate from older separate packages, copy any custom labels from Display Labels, return any borrowed devices and remove Display Labels and Work Devices once you have verified the new settings. A new package requires approval.

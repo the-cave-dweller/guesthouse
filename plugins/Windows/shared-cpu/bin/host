@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Change only the current machine's vCPU affinity, through the plugin API."""
+"""Per-machine work setup. All live CPU moves go through the plugin API."""
 import json
 import os
 from pathlib import Path
+import re
 import select
+import sys
 import socket
 import subprocess
 import time
@@ -12,6 +14,65 @@ PLUGIN = "shared-cpu"
 AUTO = "Prefer 3D V-Cache"
 PHYSICAL = "Physical cores"
 MODES = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+
+
+def audio(kind):
+    try:
+        raw = subprocess.check_output(["pactl", "list", "short", kind], timeout=3,
+                                      stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    endpoints = [f[1] for row in raw.splitlines() if len(f := row.split()) >= 2
+                 and not f[1].endswith(".monitor") and f[1] != "auto_null"]
+    return "available" if endpoints else "none found"
+
+
+def report(vm, machine):
+    info = json.loads(subprocess.check_output([vm, "show", machine, "--json"], timeout=8))
+    if info.get("id") != machine:
+        raise ValueError("Wrong machine")
+    keys = [("Virtual CPUs", "cores"), ("RAM", "ram"), ("Virtual sound", "sound"),
+            ("App Windows", "app-windows")]
+    lines = ["Windows machine settings", display_details(info, machine, {})[1]]
+    for label, key in keys:
+        value = str(info.get(key, "unknown"))
+        lines.append(f"{label} — {value}" if re.fullmatch(r"[\w .()+/-]{1,64}", value) else f"{label} — unknown")
+    inputs = any(Path("/sys/class/video4linux").glob("video*"))
+    lines += ["", "Linux host", "Audio output — " + audio("sinks"), "Audio input — " + audio("sources"),
+              "Video device nodes — " + ("present" if inputs else "none found"),
+              "", "These checks do not record audio or video or verify a feed inside Windows.",
+              "Prefer virtual sound. Use the manual USB list to lend or return a physical device.",
+              "Detach a device before removing this plugin if you want it back immediately."]
+    return "\n".join(lines)
+
+
+def labels(settings):
+    gpu = settings.get("gpu_label", "").strip() or "GPU"
+    screen = settings.get("screen_label", "").strip() or "Virtual monitor"
+    return f"{gpu[:40]} · {screen[:40]}"
+
+
+def display_details(data, machine, settings):
+    title = labels(settings)
+    try:
+        if not isinstance(data, dict) or data.get("id") != machine:
+            raise ValueError
+        fields = [data.get(k) for k in ("screen", "refresh", "display-driver")]
+        if not all(isinstance(v, str) and re.fullmatch(r"[\w .()+/-]{1,30}", v) for v in fields):
+            raise ValueError
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "warn", f"{title} · Display settings unavailable. Check the host version."
+    return "ok", f"{title} · {fields[0]} at {fields[1]} · Driver: {fields[2]}"
+
+
+def show_report(machine):
+    # Keep a modal dialog and device probes outside the placement loop.
+    vm = Path(os.environ["GUESTHOUSE_PROGRAM"]) / "guesthouse-vm"
+    try:
+        result = report(vm, machine)
+        return subprocess.call(["kdialog", "--title", "PC Workspace", "--msgbox", result])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
 
 
 def physical_target(count, root=Path("/sys/devices/system/cpu")):
@@ -143,7 +204,9 @@ def run(link, machine):
         send("status", level="warn", text="Windows and both session and CPU permissions are required.")
         return
     send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
-    setting = h["settings"]["placement"]
+    options = h["settings"]
+    setting = options["placement"]
+    dialog = None
     policy = Preference(topology())
     sample_at = 0.0
     # The initial session already has its configured boot policy. Do not
@@ -157,6 +220,10 @@ def run(link, machine):
     level, summary = "ok", "Following the initial CPU placement."
     while setting in MODES or setting in (AUTO, PHYSICAL):
         now = time.monotonic()
+        if dialog and dialog.poll() is not None:
+            if dialog.returncode:
+                send("status", level="warn", text="Check KDialog and the Guesthouse version.")
+            dialog = None
         if ready and setting == AUTO and now >= sample_at:
             sample_at = now + 1
             try:
@@ -187,7 +254,8 @@ def run(link, machine):
             report_at = next_move
         if ready and now >= report_at and not pending:
             prefix = f"{count} configured vCPUs. " if count else ""
-            send("status", level=level, text=prefix + summary + headroom())
+            title = labels(options) + " · " if options.get("gpu_label") or options.get("screen_label") else ""
+            send("status", level=level, text=title + prefix + summary + headroom())
             report_at = now + 30
         wake = None
         if ready:
@@ -213,9 +281,18 @@ def run(link, machine):
                 count = cpu_count(machine)
                 ready = True
         elif t == "settings":
-            setting = msg["settings"]["placement"]
-            policy = Preference(topology())
-            sample_at = report_at = 0.0
+            previous, options = options, msg["settings"]
+            if options.get("check", False) != previous.get("check", False) and not dialog:
+                try:
+                    dialog = subprocess.Popen([sys.executable, __file__, "--report", machine],
+                                              stdin=subprocess.DEVNULL)
+                except OSError:
+                    send("status", level="warn", text="Cannot start the setup check.")
+            if setting != options["placement"]:
+                setting = options["placement"]
+                policy = Preference(topology())
+                sample_at = 0.0
+            report_at = 0.0
         elif t == "answer":
             if msg.get("id") == 1 and msg.get("ok") is not True:
                 return
@@ -231,6 +308,10 @@ def run(link, machine):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--report":
+        if sys.argv[2] != os.environ.get("GUESTHOUSE_MACHINE") or sys.argv[2].startswith("-"):
+            raise SystemExit(2)
+        raise SystemExit(show_report(sys.argv[2]))
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
         link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
         try:

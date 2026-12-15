@@ -62,7 +62,7 @@ default = true
 
 Usa `kind = "button"` con `default = false` para una acción manual. Guarda el valor inicial de `hello` y responde solo a cambios posteriores en `settings`. Con `kind = "usb"` y el mismo valor inicial, el interruptor despliega los controles manuales del anfitrión. No da acceso USB automático al plugin. Ambos controles son por máquina.
 
-También puedes usar una lista de opciones, un número o texto. [CPU Sharing](Windows/shared-cpu) incluye una lista funcional.
+También puedes usar una lista de opciones, un número o texto. [PC Workspace](Windows/shared-cpu) incluye una lista funcional.
 
 ## Si tu plugin necesita Windows
 

@@ -25,7 +25,7 @@ You can also run `python3 plugins/pack.py my-status my-status.zip` with Python 3
 
 ## Give it a menu
 
-Add a setting to your manifest. Guesthouse draws it under your plugin in **Plugins**. Use the initial `settings` in the hello packet and handle later `settings` messages. Keep your feature's behavior inside your program. The host offers `toggle`, `choice`, `number` and `text`. See [CPU Sharing for Windows](Windows/shared-cpu/plugin.toml) for a working choice.
+Add a setting to your manifest. Guesthouse draws it under your plugin in **Plugins**. Use the initial `settings` in the hello packet and handle later `settings` messages. Keep your feature's behavior inside your program. The host offers `toggle`, `choice`, `number` and `text`. See [PC Workspace for Windows](Windows/shared-cpu/plugin.toml) for a working choice.
 
 ```toml
 [[setting]]

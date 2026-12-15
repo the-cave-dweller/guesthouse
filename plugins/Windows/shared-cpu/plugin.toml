@@ -1,8 +1,8 @@
 api = 1
 id = "shared-cpu"
-name = "CPU Sharing for Windows"
-description = "Show Linux memory headroom and choose where the running virtual CPUs can work. Startup restores Guesthouse's boot policy. Does not change RAM or CPU count."
-version = "0.1.1"
+name = "PC Workspace for Windows"
+description = "CPU placement, Linux memory headroom, hardware checks, local display aliases and manual USB controls. Does not rename devices in Windows."
+version = "0.2.0"
 run = "bin/host"
 capabilities = ["events", "move-vcpus"]
 
@@ -12,3 +12,29 @@ kind = "choice"
 label = "CPU placement while running"
 choices = ["Startup", "Physical cores", "Prefer 3D V-Cache", "Cache only", "Other cores"]
 default = "Startup"
+
+[[setting]]
+key = "gpu_label"
+kind = "text"
+label = "GPU label in Guesthouse"
+longest = 40
+default = ""
+
+[[setting]]
+key = "screen_label"
+kind = "text"
+label = "Virtual monitor label in Guesthouse"
+longest = 40
+default = ""
+
+[[setting]]
+key = "check"
+kind = "button"
+label = "Check work setup"
+default = false
+
+[[setting]]
+key = "devices"
+kind = "usb"
+label = "Show manual USB controls"
+default = false
