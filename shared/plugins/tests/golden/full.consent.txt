@@ -4,6 +4,7 @@ It sees when the machine starts, restarts and stops.
 It can talk to its own program in the guest, over control (a serial port) and bulk (TCP port 43241 in the guest).
 It gives the machine USB devices from its list, and takes them back: 045e:* (Xbox pads) and 28de:1142.
 It installs its own program in Windows.
+Windows installers can make system-wide changes, including installing drivers. Removing the plugin may leave those changes in place.
 bin/bridge-service.exe runs as a Windows service, as SYSTEM, which can do anything in Windows.
 bin/notify.exe runs as whoever signs in to Windows.
 Windows' firewall lets this PC reach bulk.

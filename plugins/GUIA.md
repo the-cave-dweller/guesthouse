@@ -10,6 +10,8 @@ Necesitas la versión de Linux de este fork y una máquina virtual ya creada. Pa
 
 La parte de Linux puede empezar con la máquina en marcha. Si el plugin trae archivos para Windows, Guesthouse los instalará al siguiente arranque completo de la máquina mediante el agente de Windows. Revisa los avisos de arranque y del propio plugin. Tú decides cuándo reiniciar y qué solicitudes adicionales aceptar.
 
+Si aparecen posibles archivos de controlador de Windows, comprueba el proveedor y la firma antes de aceptar. El aviso se basa en las extensiones de los archivos declarados. Un instalador también puede contener controladores. Quitar el plugin puede dejar cambios de ese instalador en Windows.
+
 ## Crear uno con dos archivos
 
 1. Copia [este ejemplo](Windows/session-status) y llama a la carpeta `mi-estado`.

@@ -367,7 +367,10 @@ firewall rules go at the next start. What an installer put in Windows stays, for
 A plugin that waits for you to say yes again keeps the payload Windows has until you do.
 
 Guesthouse signs nothing for a plugin, adds no certificate to Windows and never turns on test signing.
-A program needs no signature; a driver in a payload needs its own publisher's.
+A driver in a payload needs its own publisher's signature. The consent screen flags potential driver
+files by their .sys, .inf or .cat names and warns about persistent changes from any installer. A
+file name cannot establish what an installer contains. The warning does not verify signatures or
+grant a plugin a kernel interface.
 
 ## Versions
 

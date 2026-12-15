@@ -262,3 +262,21 @@ fn a_windows_payload_names_only_files_it_hashes() {
          digits and . _ - between forward slashes, at most 200 characters."
     );
 }
+
+#[test]
+fn driver_file_warning_is_bounded_and_distinct_from_installer_permissions() {
+    let mut manifest = Manifest::parse(&common::read("payload-only.plugin.toml")).unwrap();
+    let asks = |m: &Manifest| sentences(m).join(" ");
+    assert!(asks(&manifest).contains("Windows installers can make system-wide changes"));
+    let windows = manifest.guest.windows.as_mut().unwrap();
+    windows.run_once.clear();
+    windows.sha256.insert("data/sample.sys.txt".into(), "0".repeat(64));
+    assert!(!asks(&manifest).contains("driver"));
+    for name in ["audio.SyS", "audio/InStAlL.InF", "catalog.CAT"] {
+        manifest.guest.windows.as_mut().unwrap().sha256.insert(name.into(), "0".repeat(64));
+    }
+    let review = asks(&manifest);
+    assert!(review.contains("audio.SyS and 2 more files"));
+    assert!(review.contains("publisher and signature"));
+    assert!(!review.contains("Windows installers"));
+}

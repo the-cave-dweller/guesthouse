@@ -61,6 +61,30 @@ pub fn sentences(manifest: &Manifest) -> Vec<String> {
 fn payload_sentences(manifest: &Manifest) -> Vec<String> {
     let Some(windows) = &manifest.guest.windows else { return Vec::new() };
     let mut said = Vec::new();
+    // This is a review hint based on declared filenames, never a trust decision.
+    let mut drivers = windows.sha256.keys().filter(|name| {
+        name.rsplit_once('.')
+            .is_some_and(|(_, ext)| ["sys", "inf", "cat"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
+    });
+    if let Some(first) = drivers.next() {
+        let others = drivers.count();
+        let extra = match others {
+            0 => String::new(),
+            1 => " and one more file".to_owned(),
+            n => format!(" and {n} more files"),
+        };
+        said.push(format!(
+            "Possible Windows driver files include {first}{extra}. A driver can change the Windows kernel. \
+             Check the publisher and signature before continuing. Guesthouse does not verify them."
+        ));
+    }
+    if !windows.run_once.is_empty() {
+        said.push(
+            "Windows installers can make system-wide changes, including installing drivers. Removing the \
+             plugin may leave those changes in place."
+                .to_owned(),
+        );
+    }
     if let Some(service) = &windows.service {
         said.push(format!("{service} runs as a Windows service, as {}.", windows.account().shown()));
     }
