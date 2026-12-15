@@ -208,3 +208,20 @@ fn a_lock_in_the_run_folder_is_not_the_viewers() {
     let ending = Ending { proc: &proc, terminate: &terminate, wait: Duration::from_millis(300) };
     assert_eq!(free(&rig, &ending), Ok(()));
 }
+
+#[test]
+fn opening_the_screen_cleans_up_an_abandoned_windows_helper() {
+    for active in [false, true] {
+        let scratch = Scratch::new();
+        let rig = rig(&scratch, Kind::Windows, active, &[""]);
+        let _screen = modes::mark_screen(&rig.context, crate::slots::first()).unwrap().unwrap();
+        let proc = scratch.path("proc");
+        let ending = Ending { proc: &proc, terminate: &|_| panic!("no viewer"), wait: Duration::ZERO };
+        free(&rig, &ending).unwrap();
+        let requests = rig.agent.requests.lock().unwrap();
+        assert_eq!(requests.len(), usize::from(active));
+        if active {
+            assert!(requests[0].2.starts_with("$helperName = 'app-windows'"));
+        }
+    }
+}

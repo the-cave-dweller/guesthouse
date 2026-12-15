@@ -248,3 +248,14 @@ fn a_layout_that_cannot_be_read_is_said_and_not_waited_out() {
     assert!(failure.0.contains("a layout message that cannot be read"), "the reason is in it: {failure}");
     assert!(started.elapsed() < Duration::from_secs(2), "the patience was 3 s");
 }
+
+#[test]
+fn a_background_reader_cannot_repack_the_whole_desktop() {
+    let scratch = Scratch::new();
+    let (context, machine, agent) = rig(&scratch, &["started"], true);
+    let starter = AgentStarter::new(context.clone(), machine.clone(), None, true);
+    let _screen = super::modes::mark_screen(&context, context.slot).unwrap().unwrap();
+    assert!(connect_side(&context, &machine, None).is_err());
+    assert!(starter.start().is_err());
+    assert!(agent.requests.lock().unwrap().is_empty());
+}

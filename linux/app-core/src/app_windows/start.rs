@@ -47,7 +47,7 @@ pub struct AgentStarter {
 }
 
 impl AgentStarter {
-    fn new(context: Arc<Context>, machine: Machine, slot: Option<Slot>, side: bool) -> Self {
+    pub(super) fn new(context: Arc<Context>, machine: Machine, slot: Option<Slot>, side: bool) -> Self {
         Self {
             context,
             machine,
@@ -134,6 +134,14 @@ impl HelperStarter for AgentStarter {
         // A start ends the helper that runs. Beside a viewer that is the viewer's own, which is only
         // slow to answer (it is changing the guest's screen, say): the link tries it again, and
         // nothing is started.
+        // A background reader may have connected just before Show Screen
+        // took ownership. A helper restart here would repack the live desktop.
+        if self.side
+            && super::modes::screen_open(&self.context, self.slot.unwrap_or(self.context.slot))
+                .unwrap_or(true)
+        {
+            return Err(super::modes::screen_open_text(&self.machine));
+        }
         if self.side && self.viewer_runs() {
             return Ok(());
         }
@@ -167,6 +175,9 @@ pub fn connect(context: &Arc<Context>, machine: &Machine, slot: Option<Slot>) ->
 /// The same as a side connection, which a command uses beside a running viewer: the helper keeps the
 /// viewer's connection and the viewer is not disturbed.
 pub fn connect_side(context: &Arc<Context>, machine: &Machine, slot: Option<Slot>) -> Result<MachineLink> {
+    if super::modes::screen_open(context, slot.unwrap_or(context.slot)).unwrap_or(true) {
+        return Err(Failure(super::modes::screen_open_text(machine)));
+    }
     connect_as(context, machine, slot, true)
 }
 

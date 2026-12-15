@@ -130,11 +130,21 @@ pub fn end_helper(context: &Context, machine: &Machine, slot: Slot) {
 
 /// Gets the machine ready for its whole screen: the app windows viewer, if one runs, is asked to end and
 /// waited for, and the helper in the guest is ended so that the guest's windows are as Windows had
-/// them. Nothing is done for a machine whose app windows are not open.
+/// them. A failed side connection can leave the guest packing the desktop
+/// even after the viewer has gone. Only the actual screen owner may clean it up.
 pub fn free_for_screen(context: &Context, machine: &Machine, slot: Slot, ending: &Ending) -> Result<()> {
     let name = &machine.name;
     let held = || viewer_lock::held(context, slot).map_err(Failure::from);
     if !held()? {
+        // A side reader may have died before closing its helper. An old key
+        // is only a hint. Always require the screen lock and this machine's
+        // App Windows setting before requesting a cooperative shutdown.
+        if screen_open(context, slot).unwrap_or(false)
+            && super::is_on(context, machine)
+            && crate::helper_key::HelperKey::of(context, Some(slot), HELPER).read().is_some()
+        {
+            end_helper(context, machine, slot);
+        }
         return Ok(());
     }
     let run_folder = context.run_folder(Some(slot));
