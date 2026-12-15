@@ -18,6 +18,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
             or hello["machine"].get("os") != "windows" or "events" not in hello["granted"]):
         send("status", level="warn", text="Select a Windows machine and allow session events.")
         raise SystemExit
+    # The VM can keep running after sign-out. Follow the interactive
+    # session separately from the lifetime of the virtual machine.
     labels = {"signed-in": "Signed in", "nobody-signed-in": "Waiting for sign-in"}
     send("subscribe", id=1, kinds=[*labels, "stopping", "stopped"])
     while packet := link.recv(65536):

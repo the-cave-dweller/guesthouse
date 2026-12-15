@@ -8,9 +8,11 @@ This fork adds a **Plugins** tab on the Linux host. Pick a machine, choose **Plu
 
 A host program runs as your user. Only install packages from a source you trust. The file checks detect changes. They do not verify a publisher's identity.
 
+For automatic Windows memory sharing, see the optional [Dynamic RAM Handler](Windows/shared-cpu/#dynamic-ram-handler) variant of PC Workspace.
+
 ## Make your first plugin
 
-1. Copy [Windows/session-status](Windows/session-status) to a folder called `my-status`. It has only two files.
+1. Copy [Windows/session-status](Windows/session-status) to a folder called `my-status`. Its executable and manifest are the two files to edit.
 2. In [plugin.toml](Windows/session-status/plugin.toml), change `id` to `"my-status"` and choose a display name. Use the same ID in [bin/host](Windows/session-status/bin/host). This Python 3 example reports sign-in events. Edit the labels to try your first change.
 3. Select the folder in Ark, 7-Zip or your file manager and create a normal **ZIP** using Deflate or Store. Put the ZIP outside the folder. No password, links or extra wrapper folders.
 4. Install the ZIP on a test machine. Sign in to Windows and check the status under the plugin's name. Disable it to stop the companion.

@@ -85,6 +85,8 @@ def launch(vm, machine, selected, entries, cancelled):
     for key, name in selected.items():
         if cancelled():
             break
+        # A Start menu entry can change between configuration and sign-in.
+        # Skip a stale choice instead of launching a different program.
         if entries.get(key) != name:
             continue
         try:
