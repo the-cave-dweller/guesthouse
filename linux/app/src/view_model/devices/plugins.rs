@@ -1,5 +1,5 @@
-//! The Plugins card: a row for each plugin on this PC, with how it stands on the machine shown and how
-//! it runs, Turn On or Turn Off, its log, and Remove for the user's own, with the add row first. A plugin
+//! Each plugin has a status row. Open its menu to see actions and settings.
+//! Only one menu is open at a time. Confirmations stay on the card. A plugin
 //! that is on but waits for a new yes, or that this Guesthouse can't run, has both, so it can always be
 //! turned off. Under a plugin that is on comes a row for each of its settings: a switch, chips, or a
 //! field with Set. What a plugin says of itself is its own text, shown as plain text.
@@ -227,13 +227,44 @@ pub fn card(
     // One live host picker even when several plugins offer it. No USB names or
     // actions are sent over the plugin link.
     let mut picker = usb;
-    let mut confirmation = None;
+    let confirmation = usb.and_then(|card| {
+        card.rows.iter().find_map(|r| match r {
+            DevicesRow::Question(q) => Some(q.clone()),
+            _ => None,
+        })
+    });
     let mut n: u16 = 0;
     // In the order of `setting_rows`, which finds a row again by its index.
     for fact in &facts.plugins {
-        rows.push(DevicesRow::Note(row(fact, free)));
+        let id = &fact.on.entry.manifest.id;
+        let open = state.is_open(&machine.id, id);
+        let mut header = row(fact, free);
+        let actions = std::mem::take(&mut header.buttons);
+        header.buttons.push(button(
+            if open { "Hide Options" } else { "Show Options" },
+            DevicesAction::PluginMenu(id.clone()),
+            true,
+            false,
+        ));
+        rows.push(DevicesRow::Note(header));
+        if open {
+            rows.push(DevicesRow::Note(NoteVm {
+                id: format!("plugin-actions/{id}"),
+                title: "Actions".to_owned(),
+                subtitle: String::new(),
+                info: String::new(),
+                block: None,
+                buttons: actions,
+            }));
+        }
         for setting in fact.on.entry.manifest.settings.iter().filter(|_| fact.on.enabled) {
-            rows.push(setting_row(machine, fact, setting, n, state, free));
+            // Hidden rows still occupy their original action and text-field IDs.
+            let index = n;
+            n += 1;
+            if !open {
+                continue;
+            }
+            rows.push(setting_row(machine, fact, setting, index, state, free));
             if crate::actions::devices::plugins::usb_expanded(fact, setting)
                 && let Some(card) = picker.take()
             {
@@ -257,12 +288,10 @@ pub fn card(
                             }
                             rows.push(DevicesRow::Note(device));
                         }
-                        DevicesRow::Question(question) => confirmation = Some(question.clone()),
                         _ => {}
                     }
                 }
             }
-            n += 1;
         }
     }
     for (n, problem) in facts.problems.iter().enumerate() {

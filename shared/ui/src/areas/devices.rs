@@ -252,6 +252,8 @@ pub enum DevicesAction {
     AddPlugin,
     /// Choose a standard ZIP and review it for this machine.
     AddPluginZip,
+    /// Show or hide one plugin's actions and settings in the Plugins tab.
+    PluginMenu(String),
     /// Turn the plugin with this id on for the machine, which asks first when it hasn't agreed to it as
     /// it is, or off.
     PluginOn(String),

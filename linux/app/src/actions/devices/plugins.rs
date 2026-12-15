@@ -47,6 +47,8 @@ pub struct PluginFacts {
 #[derive(Debug, Default)]
 pub struct PluginsState {
     pub facts: Option<PluginFacts>,
+    /// The open menu belongs to the selected machine, even across polling.
+    menu: Option<(String, String)>,
     reading: bool,
     asked_for: Option<String>,
     ticks: u32,
@@ -55,6 +57,26 @@ pub struct PluginsState {
     pub(super) package: Option<Box<Package>>,
     /// What is typed in a setting's field until it is taken, by the machine, the plugin and the key.
     pub typed: Option<Typed>,
+}
+
+impl PluginsState {
+    pub fn is_open(&self, machine: &str, plugin: &str) -> bool {
+        self.menu.as_ref().is_some_and(|(m, p)| m == machine && p == plugin)
+    }
+}
+
+pub fn toggle_menu(app: &mut App, machine: &Machine, plugin: String) {
+    let Some(item) = fact(app, machine, &plugin) else { return };
+    let show_usb = item.on.entry.manifest.settings.iter().any(|s| usb_expanded(item, s));
+    let state = &mut app.areas.devices.plugins;
+    if state.is_open(&machine.id, &plugin) {
+        state.menu = None;
+    } else {
+        state.menu = Some((machine.id.clone(), plugin));
+        if show_usb && app.areas.devices.question.is_none() {
+            super::usb::read(app);
+        }
+    }
 }
 
 /// Text typed in a plugin setting's field.
@@ -66,7 +88,7 @@ pub struct Typed {
     pub text: String,
 }
 
-/// The card's setting rows, in the order it shows them: each setting of each plugin that is on.
+/// Stable indices include the settings of collapsed plugins.
 pub fn setting_rows(facts: &PluginFacts) -> impl Iterator<Item = (&PluginFact, &Setting)> {
     facts
         .plugins
@@ -104,11 +126,11 @@ pub fn tick(app: &mut App) {
     let state = &mut app.areas.devices.plugins;
     state.ticks += 1;
     if state.asked_for.as_ref() != Some(&id) || state.ticks >= READ_AGAIN_TICKS {
-        let expanded = state
-            .facts
-            .as_ref()
-            .filter(|facts| facts.machine == id)
-            .is_some_and(|facts| setting_rows(facts).any(|(fact, setting)| usb_expanded(fact, setting)));
+        let expanded = state.facts.as_ref().filter(|facts| facts.machine == id).is_some_and(|facts| {
+            setting_rows(facts).any(|(fact, setting)| {
+                state.is_open(&id, &fact.on.entry.manifest.id) && usb_expanded(fact, setting)
+            })
+        });
         if expanded && app.areas.devices.question.is_none() {
             super::usb::read(app);
         }
@@ -134,6 +156,11 @@ pub fn read(app: &mut App) {
 pub fn took(app: &mut App, facts: PluginFacts) {
     let state = &mut app.areas.devices.plugins;
     state.reading = false;
+    if state.menu.as_ref().is_some_and(|(machine, plugin)| {
+        machine == &facts.machine && !facts.plugins.iter().any(|f| &f.on.entry.manifest.id == plugin)
+    }) {
+        state.menu = None;
+    }
     state.facts = Some(facts);
 }
 
@@ -329,6 +356,9 @@ pub fn switch(app: &mut App, machine: &Machine, id: &str, on: bool, agreed: Opti
 fn setting_at(app: &App, machine: &Machine, n: u16) -> Option<(String, Setting)> {
     let facts = app.areas.devices.plugins.facts.as_ref().filter(|facts| facts.machine == machine.id)?;
     let (fact, setting) = setting_rows(facts).nth(usize::from(n))?;
+    if !app.areas.devices.plugins.is_open(&machine.id, &fact.on.entry.manifest.id) {
+        return None;
+    }
     Some((fact.on.entry.manifest.id.clone(), setting.clone()))
 }
 

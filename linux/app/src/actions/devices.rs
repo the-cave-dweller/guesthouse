@@ -239,6 +239,7 @@ pub fn act(app: &mut App, action: DevicesAction) {
         | DevicesAction::PluginOff(_)
         | DevicesAction::RemovePlugin(_)
             if app.areas.devices.plugins.changing => {}
+        DevicesAction::PluginMenu(plugin) => plugins::toggle_menu(app, &machine, plugin),
         DevicesAction::AddPluginZip => plugins::choose_zip(app, &machine),
         DevicesAction::AddPlugin => plugins::choose_folder(app),
         DevicesAction::PluginOn(plugin) => plugins::turn_on(app, &machine, &plugin),

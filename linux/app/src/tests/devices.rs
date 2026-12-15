@@ -409,8 +409,12 @@ fn a_plugin_is_added_from_a_folder_and_turned_on_only_once_the_user_says_yes() {
     run_jobs(&mut app);
     let row = note(&plugins_card(&app), "plugin-watcher").expect("its row");
     assert_eq!((row.title.as_str(), row.subtitle.as_str()), ("Watcher 1.0.0", "Off for this machine."));
+    assert_eq!(row.buttons.len(), 1);
+    assert_eq!(row.buttons[0].label, "Show Options");
+    act(&mut app, devices(row.buttons[0].action.clone()));
+    let actions = note(&plugins_card(&app), "plugin-actions/watcher").unwrap();
     assert_eq!(
-        row.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(),
+        actions.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(),
         ["Turn On", "Log", "Remove"]
     );
 
@@ -424,7 +428,8 @@ fn a_plugin_is_added_from_a_folder_and_turned_on_only_once_the_user_says_yes() {
     run_jobs(&mut app);
     let row = note(&plugins_card(&app), "plugin-watcher").unwrap();
     assert_eq!(row.subtitle, "On. It runs while the machine does.");
-    assert_eq!(row.buttons[0].label, "Turn Off");
+    assert_eq!(row.buttons[0].label, "Hide Options");
+    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
 
     act(&mut app, devices(DevicesAction::PluginOff("watcher".into())));
     run_jobs(&mut app);
@@ -433,7 +438,7 @@ fn a_plugin_is_added_from_a_folder_and_turned_on_only_once_the_user_says_yes() {
     assert!(question(&plugins_card(&app)).is_none(), "what was agreed to is kept");
     run_jobs(&mut app);
     run_jobs(&mut app);
-    assert_eq!(note(&plugins_card(&app), "plugin-watcher").unwrap().buttons[0].label, "Turn Off");
+    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
 
     act(&mut app, devices(DevicesAction::RemovePlugin("watcher".into())));
     assert_eq!(question(&plugins_card(&app)).unwrap().title, "Remove Watcher?");
@@ -465,6 +470,7 @@ fn a_plugin_that_is_on_has_a_row_for_each_setting_which_sets_it() {
     run_jobs(&mut app);
     let rows = |app: &App| plugins_card(app).rows.len();
     assert_eq!(rows(&app), 2, "one that is off has no setting rows");
+    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
     act(&mut app, devices(DevicesAction::PluginOn("watcher".into())));
     act(&mut app, devices(DevicesAction::Answer(true)));
     run_jobs(&mut app);
@@ -501,6 +507,14 @@ fn a_plugin_that_is_on_has_a_row_for_each_setting_which_sets_it() {
     let typed = TextFieldId::Devices(DevicesField::PluginSetting(2));
     act(&mut app, UiAction::TextChanged { field: typed, value: "12".into() });
     assert_eq!(field(&app).as_deref(), Some("12"), "what is typed shows until it is taken");
+    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
+    assert!(field(&app).is_none());
+    assert!(note(&plugins_card(&app), "plugin-actions/watcher").is_none());
+    act(&mut app, devices(DevicesAction::Toggle(DevicesSwitch::PluginSetting(0))));
+    run_jobs(&mut app);
+    assert_eq!(saved(&app, "sound"), Some(SettingValue::Toggle(false)), "hidden controls ignore stale input");
+    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
+    assert_eq!(field(&app).as_deref(), Some("12"));
     act(&mut app, devices(DevicesAction::Take(DevicesField::PluginSetting(2))));
     run_jobs(&mut app);
     run_jobs(&mut app);
@@ -543,6 +557,7 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
         run_jobs(&mut app);
         assert_eq!(guesthouse_app_core::plugins::listing(&app.context).find("watcher").is_some(), yes);
     }
+    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
     assert!(
         note(&plugins_card(&app), "plugin-watcher")
             .unwrap()
@@ -551,10 +566,15 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
             .unwrap()
             .contains("Terms for Watcher")
     );
-    assert_eq!(note(&plugins_card(&app), "plugin-watcher").unwrap().buttons[0].label, "Turn Off");
+    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
     act(&mut app, UiAction::SelectMachine("ubuntu".into()));
     act(&mut app, UiAction::SelectTab(TabId::Plugins));
     crate::actions::devices::plugins::read(&mut app);
     run_jobs(&mut app);
-    assert_eq!(note(&area(&app, 1).plugins.unwrap(), "plugin-watcher").unwrap().buttons[0].label, "Turn On");
+    assert!(note(&area(&app, 1).plugins.unwrap(), "plugin-actions/watcher").is_none());
+    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
+    assert_eq!(
+        note(&area(&app, 1).plugins.unwrap(), "plugin-actions/watcher").unwrap().buttons[0].label,
+        "Turn On"
+    );
 }

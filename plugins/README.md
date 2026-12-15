@@ -1,5 +1,7 @@
 # Plugins for Guesthouse
 
+In **Plugins**, select **Show Options** to manage one plugin at a time. Opening a different plugin folds the previous one. Permission and device confirmations stay visible.
+
 [Guía en español](GUIA.md) · [Windows](Windows/) · [macOS](MacOS/) · [API reference](../docs/plugins.md)
 
 This fork adds a **Plugins** tab on the Linux host. Pick a machine, choose **Plugins → Choose ZIP**, read the requested access, then choose **Install and Turn On**. Linux starts the companion when the machine runs. If the package includes a Windows component, Guesthouse installs it through the guest agent at the next full machine start. Check the plugin row and startup notices for any further steps. A restart stays in your hands.

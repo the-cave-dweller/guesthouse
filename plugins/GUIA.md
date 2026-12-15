@@ -1,5 +1,7 @@
 # Tu primer plugin de Guesthouse
 
+En **Plugins**, pulsa **Show Options** para abrir los ajustes de un complemento. Al abrir otro se pliega el anterior. Las confirmaciones de permisos y dispositivos siguen visibles.
+
 Necesitas la versión de Linux de este fork y una máquina virtual ya creada. Para el ejemplo basta con Python 3 en Linux.
 
 ## Instalar un ZIP
