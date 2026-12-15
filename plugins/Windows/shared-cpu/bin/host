@@ -10,7 +10,29 @@ import time
 
 PLUGIN = "shared-cpu"
 AUTO = "Prefer 3D V-Cache"
+PHYSICAL = "Physical cores"
 MODES = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+
+
+def physical_target(count, root=Path("/sys/devices/system/cpu")):
+    """Offer Guesthouse one allowed logical CPU per distinct physical core."""
+    if not count or count < 1:
+        return None
+    try:
+        groups = {}
+        for cpu in sorted(os.sched_getaffinity(0)):
+            # The full sibling list identifies a core across sockets, even if
+            # the current cpuset omits its lowest-numbered hardware thread.
+            path = root / f"cpu{cpu}/topology/core_cpus_list"
+            siblings = path.read_text().strip()
+            if not siblings:
+                return None
+            groups.setdefault(siblings, cpu)
+        if count > len(groups):
+            return None
+        return ",".join(map(str, groups.values()))
+    except OSError:
+        return None
 
 
 def topology(root=Path("/sys/devices/system/cpu")):
@@ -133,7 +155,7 @@ def run(link, machine):
     serial = 1
     next_move = report_at = 0.0
     level, summary = "ok", "Following the initial CPU placement."
-    while setting in MODES or setting == AUTO:
+    while setting in MODES or setting in (AUTO, PHYSICAL):
         now = time.monotonic()
         if ready and setting == AUTO and now >= sample_at:
             sample_at = now + 1
@@ -146,13 +168,23 @@ def run(link, machine):
                 policy = Preference(None)
         wanted = policy.mode if setting == AUTO else setting
         if ready and pending is None and handled != wanted and now >= next_move:
-            serial += 1
-            pending = (serial, wanted, now + 10)
-            send("move-vcpus", id=serial, to=MODES[wanted])
-            next_move = now + 2.5
+            target = physical_target(count) if wanted == PHYSICAL else MODES[wanted]
+            if target is None:
+                handled = wanted
+                level, report_at = "warn", 0
+                summary = "Cannot confirm enough distinct cores. Placement unchanged. Choose Startup to reset."
+            else:
+                serial += 1
+                pending = (serial, wanted, now + 10)
+                send("move-vcpus", id=serial, to=target)
+                next_move = now + 2.5
         if pending and now >= pending[2]:
             handled, pending = pending[1], None
             level, summary, report_at = "warn", "The CPU request timed out. Check the current placement.", 0
+        if ready and not pending and wanted != handled:
+            # A setting changed during the rate limit. Do not report the
+            # previous placement as if it applied to the new selection.
+            report_at = next_move
         if ready and now >= report_at and not pending:
             prefix = f"{count} configured vCPUs. " if count else ""
             send("status", level=level, text=prefix + summary + headroom())
@@ -191,6 +223,8 @@ def run(link, machine):
                 handled, pending = pending[1], None
                 if msg.get("ok") is True:
                     level, summary = "ok", f"Applied {handled} CPU placement."
+                    if handled == PHYSICAL:
+                        summary = "One hardware thread per physical core requested. Linux still shares the cores."
                 else:
                     level, summary = "warn", "Placement declined. Check the CPU groups on this PC."
                 report_at = 0

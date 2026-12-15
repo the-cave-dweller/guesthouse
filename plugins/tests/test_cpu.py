@@ -12,6 +12,47 @@ cpu = runpy.run_path(str(Path(__file__).resolve().parents[1] / "Windows/shared-c
 
 
 class CpuTests(unittest.TestCase):
+    def test_physical_target_scans_allowed_siblings_and_checks_capacity(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(os, "sched_getaffinity") as allowed:
+            root = Path(temp)
+            allowed.return_value = {1, 5, 9, 13}
+            for n in allowed.return_value:
+                folder = root / f"cpu{n}/topology"
+                folder.mkdir(parents=True)
+                (folder / "core_cpus_list").write_text("1,9" if n in (1, 9) else "5,13")
+            target = cpu["physical_target"]
+            self.assertEqual(target(2, root), "1,5")
+            self.assertIsNone(target(3, root))
+            self.assertIsNone(target(None, root))
+            allowed.return_value = {5, 9, 13}
+            self.assertEqual(target(1, root), "5,9")
+            (root / "cpu9/topology/core_cpus_list").unlink()
+            self.assertIsNone(target(1, root))
+
+    def test_physical_start_and_return_to_startup(self):
+        settings = {"placement": "Physical cores"}
+        with patch.dict(cpu["run"].__globals__, cpu_count=lambda _: 2,
+                        physical_target=lambda n: "0,1" if n == 2 else None), self.link() as conn:
+            self.assertEqual(self.read(conn)["t"], "hello")
+            def send(t, **kw):
+                conn.sendall(json.dumps(dict(t=t, **kw)).encode())
+            send("hello", v=1, plugin="shared-cpu", granted=["events","move-vcpus"],
+                 machine=dict(id="test", os="windows"), settings=settings)
+            self.assertEqual(self.read(conn)["t"], "subscribe")
+            send("event", kind="start-finished")
+            req = self.read(conn)
+            self.assertEqual((req["t"], req["to"]), ("move-vcpus", "0,1"))
+            send("answer", id=req["id"], ok=True)
+            self.assertEqual(self.read(conn)["level"], "ok")
+            send("settings", settings={"placement":"Startup"})
+            req = self.read(conn)
+            self.assertEqual((req["t"],req["to"]), ("move-vcpus","all"))
+            send("answer", id=req["id"], ok=True)
+            self.assertEqual(self.read(conn)["level"], "ok")
+            send("revoked")
+            self.worker.join(2)
+            self.assertFalse(self.worker.is_alive())
+
     def test_discover_configured_count(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GUESTHOUSE_PROGRAM=temp):
             command = Path(temp) / "guesthouse-vm"
