@@ -323,6 +323,8 @@ running host release a stalled controller. The host checks the Windows-visible
 total independently after adjustments. If the driver or guest report is
 unavailable, stop adjusting and report that state to the user.
 
+When Windows stops reporting its visible RAM, the host pauses adjustments and restores the guest budget. To resume, the driver must confirm the restored target and Windows must report the same visible total twice, at least five seconds apart, with no commit pressure. A conflicting total stops adjustments for the rest of the boot.
+
 ### Request behavior
 
 

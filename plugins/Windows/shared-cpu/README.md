@@ -55,6 +55,8 @@ For an application that checks available RAM at launch, click **Prepare up to 8 
 - **Feedback** normally runs every five seconds. After quiet samples, ordinary reductions are 256 or 512 MiB at least 20 seconds apart. A guest can operate below its startup size. Incremental boots with a larger extension have a hard floor of 4 GiB. A fixed range keeps at least 75% of the baseline and at least 4 GiB. Both retain additional free space based on the current workload. A drop in Linux memory, Linux pressure stalls, a guest allocation burst or a selected foreground game can change the pace. The incremental path requests at most 2 GiB of new memory per step.
 - **During a game** the controller protects extra free memory for scene changes. After six stable intervals it may reclaim 256 MiB at a time, at least 30 seconds apart. It leaves a further gap above the refill threshold to avoid repeated reversals. Linux direct reclaim and swap writes are sampled as deltas. Old totals or routine background cache scans do not trigger a reaction.
 
+When Windows stops reporting its visible RAM, the host pauses adjustments and restores the guest budget. To resume, the driver must confirm the restored target and Windows must report the same visible total twice, at least five seconds apart, with no commit pressure. A conflicting total stops adjustments for the rest of the boot.
+
 The status distinguishes the driver's acknowledged budget from its effective limit. Neither number measures physical host use. For testing, compare Windows' visible total and available memory with the allocated blocks of the guest RAM file and Linux MemAvailable. A growth request accepted by QEMU can still be declined by Windows.
 
 ### Stop sharing

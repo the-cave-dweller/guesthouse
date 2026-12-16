@@ -20,7 +20,21 @@ const LEASE: Duration = Duration::from_secs(25);
 const REPORT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; $m = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $m.TotalPhysicalMemory; $m.AvailablePhysicalMemory; $p = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property PagesOutputPersec,PercentCommittedBytesInUse -ErrorAction SilentlyContinue; $p.PagesOutputPersec; $p.PercentCommittedBytesInUse";
 const OFF: &str = "Enable dynamic memory and fully shut down and start this Windows machine.";
 const UNAVAILABLE: &str = "Waiting for the Windows Dynamic Memory driver and its memory report.";
+const PAUSED: &str = "RAM adjustments paused. Waiting for two matching Windows memory reports.";
 const UNSAFE: &str = "The guest's visible memory could not be confirmed. Adjustments stopped for this boot.";
+
+// Silence from a busy agent is different from a contradictory reading. In
+// both cases release the loan first. Only silence permits a later resumption.
+#[derive(Default, PartialEq, Eq, Debug)]
+enum Verification {
+    #[default]
+    Current,
+    Waiting {
+        target: u32,
+        first: Option<u64>,
+    },
+    Blocked,
+}
 
 #[derive(Default)]
 pub(super) struct Control {
@@ -45,7 +59,7 @@ pub(super) struct Control {
     // Give the driver and desktop time to finish signing in. A launch
     // spike must not turn into permanent extra Windows address space.
     growth_after: Duration,
-    blocked: bool,
+    verification: Verification,
     restore: bool,
 }
 
@@ -67,6 +81,70 @@ impl Control {
     // the startup budget. Never recreate an optional expansion by default.
     fn restore_target(&self) -> u32 {
         self.peak.max(self.initial)
+    }
+
+    fn lose_report(&mut self, missing: bool, now: Duration) -> &'static str {
+        if missing {
+            self.verification = Verification::Waiting { target: self.restore_target(), first: None };
+            self.next_report = now + FAST;
+            PAUSED
+        } else {
+            self.verification = Verification::Blocked;
+            UNSAFE
+        }
+    }
+
+    // QMP acknowledges a request before the driver finishes restoring RAM.
+    // Read Windows only after the lease has ended and the target has settled.
+    fn can_verify(&self, actual: u32, now: Duration) -> bool {
+        matches!(self.verification, Verification::Waiting { target, .. } if target == actual)
+            && self.owner.is_none()
+            && !self.restore
+            && self.pending.is_none()
+            && now >= self.next_report
+    }
+
+    fn confirm_restore(
+        &mut self,
+        actual: u32,
+        now: Duration,
+        report: Option<(u64, u32, Option<bool>)>,
+    ) -> Result<(), &'static str> {
+        let Verification::Waiting { target, first } = self.verification else {
+            return Err(UNSAFE);
+        };
+        if !self.can_verify(actual, now) {
+            return Err(PAUSED);
+        }
+        self.next_report = now + FAST;
+        let Some((total, _, busy)) = report else {
+            self.verification = Verification::Waiting { target, first: None };
+            return Err(PAUSED);
+        };
+        // Preserve the firmware reservation. The driver can restore whole
+        // 256 MiB blocks after a shrink, never a fraction of a block.
+        let installed = u64::from(target) * MIB;
+        let consistent = total <= installed
+            && installed - total < 256 * MIB
+            && self.total.is_some_and(|old| {
+                old == total
+                    || (self.initial < self.maximum && total > old && (total - old).is_multiple_of(256 * MIB))
+            });
+        if !consistent || first.is_some_and(|seen| seen != total) {
+            self.verification = Verification::Blocked;
+            return Err(UNSAFE);
+        }
+        if busy != Some(false) || first.is_none() {
+            self.verification =
+                Verification::Waiting { target, first: (busy == Some(false)).then_some(total) };
+            return Err(PAUSED);
+        }
+        self.verification = Verification::Current;
+        self.total = Some(total);
+        self.checked = actual;
+        self.missed_reports = 0;
+        self.next_report = now + INTERVAL;
+        Ok(())
     }
 
     fn defer_sample(&mut self, received: bool) -> bool {
@@ -129,6 +207,69 @@ fn missing_samples_delay_moves_but_never_authorize_one() {
     assert!(control.defer_sample(false));
     assert!(!control.defer_sample(false));
     assert!(!control.defer_sample(false));
+}
+
+#[cfg(test)]
+mod recovery {
+    use super::*;
+
+    const VISIBLE: u64 = (8192 - 87) * MIB;
+
+    fn paused() -> Control {
+        let mut c = Control {
+            initial: 8192,
+            maximum: 16384,
+            peak: 7936,
+            checked: 7936,
+            total: Some(VISIBLE - 256 * MIB),
+            missed_reports: 3,
+            ..Default::default()
+        };
+        assert_eq!(c.lose_report(true, Duration::ZERO), PAUSED);
+        c
+    }
+
+    #[test]
+    fn release_must_finish_before_two_separate_reports_can_rearm() {
+        let mut c = paused();
+        let ok = Some((VISIBLE, 4096, Some(false)));
+        c.restore = true;
+        assert!(!c.can_verify(8192, FAST));
+        c.restore = false;
+        assert!(!c.can_verify(7936, FAST));
+        assert_eq!(c.confirm_restore(8192, FAST, ok), Err(PAUSED));
+        assert_eq!(c.confirm_restore(8192, FAST, ok), Err(PAUSED));
+        assert_eq!(c.confirm_restore(8192, FAST * 2, ok), Ok(()));
+        assert_eq!(c.total, Some(VISIBLE));
+        assert_eq!(c.checked, 8192);
+        assert_eq!(c.missed_reports, 0);
+        assert_eq!(c.verification, Verification::Current);
+    }
+
+    #[test]
+    fn missed_or_busy_reports_break_the_pair() {
+        for bad in [None, Some((VISIBLE, 4096, None)), Some((VISIBLE, 4096, Some(true)))] {
+            let mut c = paused();
+            let ok = Some((VISIBLE, 4096, Some(false)));
+            assert_eq!(c.confirm_restore(8192, FAST, ok), Err(PAUSED));
+            assert_eq!(c.confirm_restore(8192, FAST * 2, bad), Err(PAUSED));
+            assert_eq!(c.confirm_restore(8192, FAST * 3, ok), Err(PAUSED));
+            assert_eq!(c.confirm_restore(8192, FAST * 4, ok), Ok(()));
+        }
+    }
+
+    #[test]
+    fn conflicting_totals_stay_blocked_even_if_the_agent_recovers() {
+        for total in [VISIBLE - 4096, VISIBLE - 256 * MIB, VISIBLE + 256 * MIB] {
+            let mut c = paused();
+            assert_eq!(c.confirm_restore(8192, FAST, Some((total, 4096, Some(false)))), Err(UNSAFE));
+            assert!(!c.can_verify(8192, FAST * 2));
+            assert_eq!(c.verification, Verification::Blocked);
+        }
+        let mut c = Control::default();
+        assert_eq!(c.lose_report(false, FAST), UNSAFE);
+        assert!(!c.can_verify(8192, FAST * 2));
+    }
 }
 
 // Keep Windows at or above its own minimum even on a 4–8 GiB guest.
@@ -387,9 +528,9 @@ impl Host<'_> {
         if self.memory.owner.is_none() {
             return Err(UNAVAILABLE.into());
         }
-        self.memory.blocked = true;
+        let reason = self.memory.lose_report(report.is_none(), self.context.clock.now());
         self.release_memory();
-        Err(UNSAFE.into())
+        Err(reason.into())
     }
 
     fn set_target(&self, actual: u32, mib: u32) -> Result<(), String> {
@@ -416,10 +557,21 @@ impl Host<'_> {
         if !self.memory_enabled(id) {
             return Err(OFF.into());
         }
-        if self.memory.blocked {
+        if self.memory.verification == Verification::Blocked {
             return Err(UNSAFE.into());
         }
         let mut s = self.read_memory()?;
+        if self.memory.verification != Verification::Current {
+            let now = self.context.clock.now();
+            if !self.memory.can_verify(s.actual, now) {
+                return Err(PAUSED.into());
+            }
+            let report = self.guest_report();
+            self.memory.confirm_restore(s.actual, self.context.clock.now(), report)?;
+            // A fresh driver sample and the normal target checks are still
+            // required. This request only completed the recovery handshake.
+            return Err("Windows memory verified. Rechecking available RAM.".into());
+        }
         if self.memory.owner.as_deref() == Some(id) {
             self.memory.expires = self.context.clock.now() + LEASE;
             let settled = self.memory.pending.is_none_or(|target| s.actual.abs_diff(target) <= 1);
