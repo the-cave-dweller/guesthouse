@@ -23,7 +23,7 @@ exec /usr/bin/sleep 20''')
         listener.settimeout(3)
         listener.listen(1)
         self.child=subprocess.Popen([self.base/"host"],env=dict(GUESTHOUSE_MACHINE="test",WAYLAND_DISPLAY="mock",
-                            PATH="/usr/bin",GUESTHOUSE_PROGRAM=scratch.name,GUESTHOUSE_PLUGIN_SOCKET=path))
+                            XDG_CURRENT_DESKTOP="KDE",PATH="/usr/bin",GUESTHOUSE_PROGRAM=scratch.name,GUESTHOUSE_PLUGIN_SOCKET=path))
         self.addCleanup(self.stop)
         self.conn=listener.accept()[0]
         self.conn.settimeout(3)
@@ -51,6 +51,21 @@ exec /usr/bin/sleep 20''')
         self.send("hello",v=1,plugin="app-fit",settings={"fit":mode},machine=dict(id=machine,os="windows"),
                   granted=["events"])
         return self.read()["t"]
+
+    def test_kwin_shortcuts_are_independent_of_game_capture(self):
+        self.assertEqual(self.link(True), "subscribe")
+        path = self.base / "run/plasma-shortcuts.lock"
+        # Process the sign-in after acquiring the lease. Even if there is no
+        # Show Screen viewer yet, it must see the lease on its first focus.
+        self.send("event", kind="signed-in")
+        self.read()
+        self.assertFalse((self.base / "run/capture-hidden-cursor.lock").exists())
+        with path.open("rb") as marker:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self.send("revoked")
+            self.assertEqual(self.child.wait(3), 0)
+            fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     def test_screen_capture_follows_the_toggle_and_session(self):
         self.assertEqual(self.link(True), "subscribe")
