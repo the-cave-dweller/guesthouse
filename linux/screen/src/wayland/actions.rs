@@ -78,13 +78,6 @@ impl WaylandScreen {
             self.session.running = false;
             return;
         }
-        // A plugin can be enabled or removed while a focused game is idle.
-        // Only resync on transitions so a manual release stays in effect.
-        if self.session.focused
-            && self.desktop_shortcuts != super::click_capture::desktop_shortcuts(&self.session.run_folder)
-        {
-            self.sync_shortcuts_inhibit(&self.qh.clone());
-        }
         // Releasing an automatic lock on plugin exit must also work
         // while the application is idle and no frames are arriving.
         if self.click_capture.release_due(
@@ -199,10 +192,9 @@ impl WaylandScreen {
     }
 
     pub(super) fn sync_shortcuts_inhibit(&mut self, qh: &QueueHandle<Self>) {
-        self.desktop_shortcuts = super::click_capture::desktop_shortcuts(&self.session.run_folder);
         if let Some(surf) = &self.surface {
             self.seat.set_shortcuts_inhibited(
-                !self.desktop_shortcuts && self.session.should_inhibit_shortcuts(),
+                self.session.should_inhibit_shortcuts(),
                 self.shortcuts_inhibit_mgr.as_ref(),
                 surf,
                 qh,

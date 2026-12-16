@@ -35,6 +35,7 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
     env.pop("GUESTHOUSE_MACHINE",None)
     env.pop("GUESTHOUSE_TASK_BORDER",None)
     env.pop("GUESTHOUSE_APP_CURSOR_FILE",None)
+    env.pop("GUESTHOUSE_PLASMA_SWITCHER",None)
     executable=VIEWER
     if native:
         executable=Path(base)/"guesthouse-screen"
@@ -43,6 +44,11 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
         env.pop("GUESTHOUSE_APP_PRESENTATION",None)
         env.pop("GUESTHOUSE_APP_DESKTOP",None)
     else:
+        # Only the integrated App Windows viewer participates in KWin's
+        # switcher. Show Screen keeps its own focused keyboard policy.
+        desktops = env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+        if "KDE" in desktops or env.get("KDE_FULL_SESSION") == "true":
+            env["GUESTHOUSE_PLASMA_SWITCHER"] = "1"
         env["GUESTHOUSE_APP_PRESENTATION"]=mode
         env["GUESTHOUSE_APP_DESKTOP"]=desktop
         if os.environ.get("GUESTHOUSE_PLUGIN_STATE"):
@@ -64,15 +70,15 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
         return None,"The optional viewer could not start. Keep the usual viewer."
 
 
-class ViewerLease:
-    """Request one viewer behavior for this machine while the plugin runs.
+class CaptureLease:
+    """Allow click capture only for this slot and this sign-in.
 
     Keep the file empty. An unlocked file after a crash grants nothing.
     Never change the desktop's global pointer or shortcut preferences.
     """
-    def __init__(self, filename):
+    def __init__(self):
         notes = Path(os.environ["GUESTHOUSE_PLUGIN_SOCKET"]).parent.parent
-        self.path = (notes.with_name(notes.name.removesuffix("-notes")) / filename
+        self.path = (notes.with_name(notes.name.removesuffix("-notes")) / "capture-hidden-cursor.lock"
                      if notes.name.endswith("-notes") else None)
         self.fd = None
 
@@ -89,7 +95,7 @@ class ViewerLease:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size):
-                raise OSError("Invalid viewer marker")
+                raise OSError("Invalid capture marker")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.fd = fd
         except BaseException:
@@ -141,8 +147,7 @@ def serve(link):
             "events" not in h.get("granted",[])):
         status("warn","This viewer requires the Windows machine's session events.")
         return
-    capture = ViewerLease("capture-hidden-cursor.lock")
-    shortcuts = ViewerLease("plasma-shortcuts.lock")
+    capture = CaptureLease()
     game_cursor = h["settings"].get("game_cursor") is True
     mode=safe_mode(h["settings"])
     desktop=desktop_mode(h["settings"])
@@ -211,14 +216,6 @@ def serve(link):
             status("ok" if child is not None else "warn",why)
 
     try:
-        # KWin already owns Alt+Tab in App Windows. Show Screen also needs
-        # to skip the Wayland shortcut inhibitor, even during a pointer lock.
-        desktops = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
-        if os.environ.get("WAYLAND_DISPLAY") and ("KDE" in desktops or os.environ.get("KDE_FULL_SESSION") == "true"):
-            try:
-                shortcuts.update(True)
-            except OSError:
-                status("warn", "Could not leave desktop shortcuts with KWin. Check the session directory.")
         while True:
             owner = screen_owner() if signed_in else None
             try:
@@ -259,7 +256,6 @@ def serve(link):
                 signed_in=True
                 follow()
     finally:
-        shortcuts.update(False)
         capture.update(False)
         try:
             if integration:

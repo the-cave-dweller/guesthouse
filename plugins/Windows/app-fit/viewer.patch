@@ -616,7 +616,23 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  && (view.scale - new_scale).abs() > 0.001
              {
                  view.scale = new_scale;
-@@ -457,6 +505,7 @@
+@@ -437,6 +485,15 @@
+             wl_keyboard::Event::Key { serial, key, state: WEnum::Value(ks), .. } => {
+                 s.seat.last_input_serial = serial;
+                 let down = ks == KeyState::Pressed;
++                static PLASMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++                let plasma = *PLASMA.get_or_init(|| {
++                    super::surface_fit::enabled()
++                        && std::env::var("GUESTHOUSE_PLASMA_SWITCHER").as_deref() == Ok("1")
++                });
++                if super::desktop_keys::switcher_press(key, down, &s.keys_down, plasma) {
++                    s.seat.repeat.clear();
++                    return;
++                }
+                 s.handle_key(key, down);
+                 s.seat.note_key(key, down);
+             }
+@@ -457,6 +514,7 @@
      ) {
          match ev {
              wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
@@ -624,7 +640,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  s.seat.last_enter_serial = serial;
                  s.seat.pointer_inside = true;
                  let sid = surface.id().protocol_id();
-@@ -466,6 +515,8 @@
+@@ -466,6 +524,8 @@
                  s.on_pointer_move(sid, surface_x, surface_y, qh);
              }
              wl_pointer::Event::Leave { .. } => {
@@ -633,7 +649,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                  s.seat.pointer_inside = false;
                  s.seat.pointer_surface_id = None;
              }
-@@ -473,15 +524,55 @@
+@@ -473,15 +533,55 @@
                  s.seat.pointer_x = surface_x;
                  s.seat.pointer_y = surface_y;
                  if let Some(sid) = s.seat.pointer_surface_id {
@@ -689,7 +705,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                      if let (Some(view), Some(seat)) = (s.views.get(&sid), &s.seat.seat) {
                          if let Some(edge) = view.resize_edge(x, y)
                              && let ViewRole::Toplevel { toplevel, .. } = &view.role
-@@ -492,6 +583,10 @@
+@@ -492,6 +592,10 @@
                          if view.is_on_caption_drag(x, y)
                              && let ViewRole::Toplevel { toplevel, .. } = &view.role
                          {
@@ -700,7 +716,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
                              toplevel._move(seat, serial);
                              return;
                          }
-@@ -560,8 +655,10 @@
+@@ -560,8 +664,10 @@
      ) {
          if let Some(view) = s.views.get_mut(&tag.owner)
              && view.own.on_dmabuf_params_event(params, *tag, ev)
@@ -712,7 +728,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
          }
      }
 
-@@ -616,8 +713,12 @@
+@@ -616,8 +722,12 @@
          _: &Connection,
          _: &QueueHandle<Self>,
      ) {
@@ -725,7 +741,7 @@ diff --git a/linux/screen/src/app_windows/dispatch.rs b/linux/screen/src/app_win
          }
      }
  }
-@@ -779,6 +880,24 @@
+@@ -779,6 +889,24 @@
          hub.seat.set_cursor_shape(edge_cursor_shape(edge));
          return;
      }
@@ -1683,7 +1699,7 @@ new file mode 100644
 diff --git a/linux/screen/src/app_windows/mod.rs b/linux/screen/src/app_windows/mod.rs
 --- a/linux/screen/src/app_windows/mod.rs
 +++ b/linux/screen/src/app_windows/mod.rs
-@@ -1,15 +1,24 @@
+@@ -1,15 +1,25 @@
  //! Wayland app windows viewer (`--app-windows NAME`) and launcher (`--app NAME PROGRAM`),
  //! built on pure `calloop` + `wayland-client` + `OwnSurface` with zero GTK.
 
@@ -1692,6 +1708,7 @@ diff --git a/linux/screen/src/app_windows/mod.rs b/linux/screen/src/app_windows/
 +mod caption;
 +mod corners;
 +mod cursor_return;
++mod desktop_keys;
  mod dispatch;
  pub mod hub;
  pub mod identity;
@@ -3235,3 +3252,48 @@ diff --git a/linux/screen/src/wayland/own_surface.rs b/linux/screen/src/wayland/
              let buf = create_shm_slot_buffer(shm, &slot.file, d, cut_rect, qh)?;
              self.cached_buffers.insert(key, buf.clone());
              buf
+diff --git a/linux/screen/src/app_windows/desktop_keys.rs b/linux/screen/src/app_windows/desktop_keys.rs
+new file mode 100644
+--- /dev/null
++++ b/linux/screen/src/app_windows/desktop_keys.rs
+@@ -0,0 +1,40 @@
++//! KWin normally consumes Alt+Tab before dispatch. A late Tab press must
++//! not also start the guest switcher while changing individual app windows.
++use std::collections::BTreeSet;
++
++const TAB: u32 = 15;
++const LEFT_ALT: u32 = 56;
++const OTHER_MODIFIERS: [u32; 5] = [29, 97, 100, 125, 126]; // Ctrl, AltGr, Meta
++
++pub(super) fn switcher_press(key: u32, down: bool, held: &BTreeSet<u32>, plasma: bool) -> bool {
++    // Both Shift keys are allowed for reverse cycling. A release always
++    // reaches the key tracker, including a Tab held before Alt went down.
++    plasma
++        && down
++        && key == TAB
++        && held.contains(&LEFT_ALT)
++        && !OTHER_MODIFIERS.iter().any(|modifier| held.contains(modifier))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_the_plasma_switcher_owns_forward_and_reverse_tab() {
++        for held in [vec![LEFT_ALT], vec![LEFT_ALT, 42], vec![54, LEFT_ALT]] {
++            let keys = held.into_iter().collect();
++            assert!(switcher_press(TAB, true, &keys, true));
++            assert!(!switcher_press(TAB, false, &keys, true));
++            assert!(!switcher_press(TAB, true, &keys, false));
++            assert!(!switcher_press(62, true, &keys, true));
++        }
++    }
++
++    #[test]
++    fn tab_text_navigation_and_other_modifiers_still_reach_the_guest() {
++        for held in [vec![], vec![42], vec![29], vec![100], vec![LEFT_ALT, 29], vec![LEFT_ALT, 125]] {
++            assert!(!switcher_press(TAB, true, &held.into_iter().collect(), true));
++        }
++    }
++}
