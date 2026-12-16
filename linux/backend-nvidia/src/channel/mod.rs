@@ -37,6 +37,10 @@ use guesthouse_backend::MemoryKind;
 /// The host area of a channel on a guest's ring.
 pub const AREA_SIZE: usize = 0x20000;
 pub(crate) const CONTROL_BLOCK: usize = 0x10000;
+// Reserve the last page of the existing channel area for a second USERD.
+// The prelude, late pool and copy buffers occupy earlier pages. No extra
+// allocation is needed when a guest grows its ring under memory pressure.
+const OTHER_CONTROL: usize = AREA_SIZE - userd::USERD_SLOT_SIZE;
 const PRELUDE: usize = 0x11000;
 const WORD_SIZE: u64 = 4;
 pub(crate) const GP_PUT: usize = 0x8C;
@@ -168,8 +172,17 @@ pub struct ChannelPlace {
 
 #[derive(Debug)]
 enum ControlBlock {
-    InArea,
+    InArea(usize),
     InVideo(UserdSlot),
+}
+
+impl ControlBlock {
+    fn location(&self, area: Handle) -> (Handle, u64) {
+        match self {
+            Self::InArea(at) => (area, *at as u64),
+            Self::InVideo(slot) => (slot.memory, slot.offset),
+        }
+    }
 }
 
 /// See the module documentation.
@@ -182,9 +195,9 @@ pub struct Channel {
     control: ControlBlock,
     /// The device may see the next ring before the completion reaches the CPU.
     /// Keep both USERD slots alive while their ownership is in transit.
-    next_control: Option<UserdSlot>,
+    next_control: Option<ControlBlock>,
     /// Its last put was published, but the GPU may still be reading it.
-    retired_control: Option<UserdSlot>,
+    retired_control: Option<ControlBlock>,
     group: Handle,
     channel: Handle,
     /// The guest context whose group this channel is in, and its subcontext there. `None` for a
@@ -257,16 +270,9 @@ impl Channel {
         let control = if generation.userd_in_video_memory {
             ControlBlock::InVideo(device.take_userd()?)
         } else {
-            ControlBlock::InArea
+            ControlBlock::InArea(CONTROL_BLOCK)
         };
-        let control_memory = match &control {
-            ControlBlock::InArea => memory,
-            ControlBlock::InVideo(slot) => slot.memory,
-        };
-        let control_offset = match &control {
-            ControlBlock::InArea => CONTROL_BLOCK as u64,
-            ControlBlock::InVideo(slot) => slot.offset,
-        };
+        let (control_memory, control_offset) = control.location(memory);
 
         let zeros = |&(class, size): &(u32, usize)| (class, vec![0; size]);
         let (engine_number, mut classes): (u32, Vec<(u32, Vec<u8>)>) = match engine {
@@ -526,24 +532,15 @@ impl Channel {
         self.token
     }
 
-    fn control_memory(&self) -> Handle {
-        match &self.control {
-            ControlBlock::InArea => self.memory,
-            ControlBlock::InVideo(slot) => slot.memory,
-        }
-    }
-
+    #[cfg(test)]
     fn control_offset(&self) -> u64 {
-        match &self.control {
-            ControlBlock::InArea => CONTROL_BLOCK as u64,
-            ControlBlock::InVideo(slot) => slot.offset,
-        }
+        self.control.location(self.memory).1
     }
 
     /// How far through the ring the GPU says it has got.
     pub fn gp_get(&self) -> u32 {
         match &self.control {
-            ControlBlock::InArea => self.area.load(CONTROL_BLOCK + GP_GET),
+            ControlBlock::InArea(at) => self.area.load(*at + GP_GET),
             ControlBlock::InVideo(slot) => {
                 // SAFETY: `slot.ptr` points into a mapped USERD slab that outlives `self`.
                 unsafe { std::ptr::read_volatile(slot.ptr.add(GP_GET).cast::<u32>()) }
@@ -603,18 +600,31 @@ impl Channel {
         if self.next_control.is_some() || self.retired_control.is_some() {
             return Err(RmError::System("another move is still pending".into()));
         }
-        // A shared put has two meanings during migration. The old channel must
-        // run to its own end, but only entry zero is ready on the destination.
-        let mut next = None;
-        let (memory, offset) = if matches!(self.control, ControlBlock::InVideo(_)) {
-            let slot = device.take_userd()?;
-            Self::write_put(&slot, crate::queue::FIRST_POSITION_ON_NEW_RING);
-            let location = (slot.memory, slot.offset);
-            next = Some(slot);
-            location
-        } else {
-            (self.control_memory(), self.control_offset())
+        // Until the deferred control runs, GP_PUT still names a position
+        // in the old ring. The new ring starts with just the continuation.
+        // Giving both rings the same cursor could expose unsubmitted entries
+        // or require clearing entries which the GPU has yet to consume.
+        let next = match &self.control {
+            ControlBlock::InVideo(_) => {
+                let slot = device.take_userd()?;
+                Self::write_put(&slot, crate::queue::FIRST_POSITION_ON_NEW_RING);
+                ControlBlock::InVideo(slot)
+            }
+            ControlBlock::InArea(current) => {
+                let at = if *current == CONTROL_BLOCK { OTHER_CONTROL } else { CONTROL_BLOCK };
+                if at + userd::USERD_SLOT_SIZE > self.area.size() {
+                    return Err(RmError::System("no page for the next channel control block".into()));
+                }
+                // A previous move may have left GET, PUT and status words here.
+                // Only the inactive page is reusable after the old fence retires.
+                for offset in (0..userd::USERD_SLOT_SIZE).step_by(4) {
+                    self.area.store(at + offset, 0);
+                }
+                self.area.store(at + GP_PUT, crate::queue::FIRST_POSITION_ON_NEW_RING);
+                ControlBlock::InArea(at)
+            }
         };
+        let (memory, offset) = next.location(self.memory);
         let mut params = vec![0; DEFERRED_PARAMS];
         put32(&mut params, DEFERRED_PARAM_HANDLE, handle);
         put32(&mut params, DEFERRED_PARAM_CONTROL, CONTROL_UPDATE_CHANNEL_INFO);
@@ -627,12 +637,12 @@ impl Channel {
         put64(&mut params, MOVE_PARAM_RING, ring_address);
         put64(&mut params, MOVE_PARAM_CONTROL_OFFSET, offset);
         if let Err(error) = device.control(deferred_api, CONTROL_DEFERRED_API, &mut params) {
-            if let Some(slot) = next {
+            if let ControlBlock::InVideo(slot) = next {
                 device.return_userd(slot);
             }
             return Err(error);
         }
-        self.next_control = next;
+        self.next_control = Some(next);
         Ok(())
     }
 
@@ -643,11 +653,8 @@ impl Channel {
     /// Once the move doorbell has been sent, further puts may go to a
     /// separate slot without changing how far the GPU runs on the old ring.
     pub(crate) fn publish_destination(&mut self, ring_entries: u32) {
-        if let Some(next) = self.next_control.take()
-            && let ControlBlock::InVideo(old) =
-                std::mem::replace(&mut self.control, ControlBlock::InVideo(next))
-        {
-            self.retired_control = Some(old);
+        if let Some(next) = self.next_control.take() {
+            self.retired_control = Some(std::mem::replace(&mut self.control, next));
             self.ring_entries = ring_entries;
         }
     }
@@ -655,7 +662,7 @@ impl Channel {
     /// Only the move fence proves that the old control block can be reused.
     pub fn follow_ring<R: Rm>(&mut self, device: &mut Device<R>, ring_entries: u32) {
         self.publish_destination(ring_entries);
-        if let Some(slot) = self.retired_control.take() {
+        if let Some(ControlBlock::InVideo(slot)) = self.retired_control.take() {
             device.return_userd(slot);
         }
         self.ring_entries = ring_entries;
@@ -674,7 +681,7 @@ impl Channel {
         // run on past the real end.
         let value = position % self.ring_entries;
         match &self.control {
-            ControlBlock::InArea => self.area.store(CONTROL_BLOCK + GP_PUT, value),
+            ControlBlock::InArea(at) => self.area.store(*at + GP_PUT, value),
             ControlBlock::InVideo(slot) => Self::write_put(slot, value),
         }
         device.rm.ring_doorbell(self.token);
@@ -700,10 +707,10 @@ impl Channel {
                 freed.into_iter().collect::<Result<(), RmError>>()?;
             }
         }
-        if let Some(slot) = self.retired_control {
+        if let Some(ControlBlock::InVideo(slot)) = self.retired_control {
             device.return_userd(slot);
         }
-        if let Some(slot) = self.next_control {
+        if let Some(ControlBlock::InVideo(slot)) = self.next_control {
             device.return_userd(slot);
         }
         if let ControlBlock::InVideo(slot) = self.control {

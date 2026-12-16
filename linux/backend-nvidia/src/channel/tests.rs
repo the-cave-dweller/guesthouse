@@ -45,7 +45,33 @@ fn a_move_is_a_deferred_control_naming_the_handle_and_the_new_ring() {
     assert_eq!(word(MOVE_PARAM_CONTROL_MEMORY), channel.memory);
     assert_eq!(word(MOVE_PARAM_RING_ENTRIES), 0x1_0000);
     assert_eq!(long(MOVE_PARAM_RING), 0xA00_0000);
-    assert_eq!(long(MOVE_PARAM_CONTROL_OFFSET), CONTROL_BLOCK as u64);
+    assert_eq!(long(MOVE_PARAM_CONTROL_OFFSET), OTHER_CONTROL as u64);
+}
+
+#[test]
+fn blackwell_keeps_the_source_cursor_until_the_move_and_reuses_only_retired_pages() {
+    let (mut device, space) = device();
+    let mut ch = channel(&mut device, &space, Engine::Graphics);
+    ch.advance(&mut device, 1017);
+    ch.area().store(CONTROL_BLOCK + GP_GET, 987);
+    ch.register_move(&mut device, 10, 0xa00_0000, 65536).unwrap();
+    assert_eq!(ch.gp_get(), 987);
+    assert_eq!(ch.area().load(CONTROL_BLOCK + GP_PUT), 1017);
+    assert_eq!(ch.area().load(OTHER_CONTROL + GP_PUT), 1);
+    ch.publish_destination(65536);
+    assert_eq!(ch.gp_get(), 0);
+    ch.advance(&mut device, 4095);
+    assert_eq!(ch.area().load(OTHER_CONTROL + GP_PUT), 4095);
+    assert!(ch.register_move(&mut device, 11, 0xb00_0000, 131072).is_err());
+    assert_eq!(ch.area().load(CONTROL_BLOCK + GP_PUT), 1017);
+    ch.follow_ring(&mut device, 65536);
+    ch.register_move(&mut device, 11, 0xb00_0000, 131072).unwrap();
+    assert_eq!(ch.area().load(CONTROL_BLOCK + GP_GET), 0);
+    assert_eq!(ch.area().load(CONTROL_BLOCK + GP_PUT), 1);
+    assert_eq!(ch.area().load(OTHER_CONTROL + GP_PUT), 4095);
+    ch.follow_ring(&mut device, 131072);
+    assert_eq!(ch.control_offset(), CONTROL_BLOCK as u64);
+    ch.close(&mut device, &space).unwrap();
 }
 
 #[test]

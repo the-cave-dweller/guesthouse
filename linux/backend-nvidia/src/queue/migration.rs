@@ -2,9 +2,8 @@
 use super::*;
 
 impl<R: Rm> NvidiaBackend<R> {
-    /// A shared put must not be overwritten until the move retires. With
-    /// separate puts the next ring can accept work before that doorbell,
-    /// even if that work has to run before the move fence can retire.
+    /// Let the guest prepare work on the new ring before the move retires.
+    /// A second move must wait until the old control block is reusable.
     pub(super) fn settle_move(
         &mut self,
         host: &dyn HostServices,
@@ -59,9 +58,7 @@ impl<R: Rm> NvidiaBackend<R> {
     /// it reaches the method. The new ring's first entry holds the commands that followed it.
     pub(super) fn begin_ring_move(
         &mut self,
-        host: &mut dyn HostServices,
         work: &Work<'_>,
-        old_ring: u64,
         ring_address: u64,
         entries: u32,
         end: u32,
@@ -88,43 +85,12 @@ impl<R: Rm> NvidiaBackend<R> {
             reached: work.fence_value,
             registered: Instant::now(),
         });
-        // Only a shared put can make the old ring appear to wrap when the
-        // new ring starts at one. Keep the original guard on those channels.
-        // With independent slots the old tail is never submitted again.
-        // Scrubbing it could overwrite work the GPU has yet to read.
-        if !channel.has_separate_destination() {
-            let old_entries = channel.ring_entries();
-            let stale = Self::stale_entries(old_entries, entries);
-            Self::clear_entries(host, work.space, old_ring, old_entries, end, stale);
-        }
+        // Only the final source doorbell is published on the old control
+        // block. Leave every pending entry in the old ring untouched.
         log::info!(
             "queue {:#x} moves to ring {ring_address:#x} of {ring_entries:#x} entries after {entries} entries ending at {end:#x}",
             work.queue
         );
         Ok(())
-    }
-
-    /// Keep the submission and the unfinished work allowance on a shared ring.
-    pub(super) fn stale_entries(ring_entries: u32, entries: u32) -> u32 {
-        ring_entries.saturating_sub(entries).saturating_sub(UNFINISHED_ENTRIES_LIMIT as u32)
-    }
-
-    /// Zeroes `count` entries of a ring from `from`, which makes them do nothing.
-    pub(super) fn clear_entries(
-        host: &mut dyn HostServices,
-        space: SpaceId,
-        ring: u64,
-        size: u32,
-        from: u32,
-        count: u32,
-    ) {
-        let Some(span) = host.shared_span(space, ring) else { return };
-        for index in 0..count {
-            let at = span.guest_address + u64::from(from.wrapping_add(index) % size) * ENTRY_SIZE as u64;
-            if let Err(error) = host.write_u64(at, 0) {
-                log::warn!("a stale ring entry can't be cleared: {error}");
-                return;
-            }
-        }
     }
 }

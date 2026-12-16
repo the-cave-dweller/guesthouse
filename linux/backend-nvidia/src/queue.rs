@@ -12,7 +12,7 @@ use crate::queue_layout::SubchannelUse;
 use crate::ring_position::has_ring_position_flag;
 use crate::ring_request::RingMove;
 use crate::rm::Rm;
-use crate::{NvidiaBackend, UNFINISHED_ENTRIES_LIMIT, memory_error};
+use crate::{NvidiaBackend, memory_error};
 use guesthouse_backend::{HostServices, SpaceId, Work, WorkSource, WorkStart};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -534,9 +534,13 @@ impl<R: Rm> NvidiaBackend<R> {
         self.ring_channel(host, work, ring_address, (entries, end));
         self.give_late_local_memory(host, work.queue);
         self.give_guest_pool(work);
-        if let Some(old_ring) = self.queue_ring(work.queue).filter(|known| *known != ring_address) {
+        if self.queue_ring(work.queue).is_some_and(|known| known != ring_address) {
             // This submission still ends on the old ring. The move goes with its doorbell.
-            self.begin_ring_move(host, work, old_ring, ring_address, entries, end)?;
+            if !work.may_run {
+                // Without a doorbell no deferred move can ever complete.
+                return Err(WorkStart::Finished);
+            }
+            self.begin_ring_move(work, ring_address, entries, end)?;
         }
         self.keep_to_bound_subchannels(host, work, entries, end)?;
         let channel_class = self.generation.channel_class;

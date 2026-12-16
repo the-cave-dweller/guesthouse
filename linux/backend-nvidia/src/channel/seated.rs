@@ -37,12 +37,9 @@ impl Channel {
                 }
             }
         } else {
-            ControlBlock::InArea
+            ControlBlock::InArea(CONTROL_BLOCK)
         };
-        let control_place = match &control {
-            ControlBlock::InArea => (memory, CONTROL_BLOCK as u64),
-            ControlBlock::InVideo(slot) => (slot.memory, slot.offset),
-        };
+        let control_place = control.location(memory);
         let mut made = Vec::new();
         let seated = map_doorbell_once(device, generation).and_then(|()| {
             let memories = SeatMemories { area: memory, control: control_place };

@@ -123,7 +123,7 @@ mod tests {
     fn vram_slot_ptr(channel: &Channel) -> *mut u8 {
         match &channel.control {
             ControlBlock::InVideo(slot) => slot.ptr,
-            ControlBlock::InArea => panic!("expected video-memory USERD"),
+            ControlBlock::InArea(_) => panic!("expected video-memory USERD"),
         }
     }
 

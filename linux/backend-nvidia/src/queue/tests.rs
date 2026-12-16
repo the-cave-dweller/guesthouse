@@ -439,8 +439,8 @@ mod moves {
         let (mut backend, space) = on_old_ring(host);
         let private = submission(NEW_RING, 3, 6, MOVE);
         let started = backend.start_work(host, &ring_work(space, &private, MOVED));
-        assert_eq!(started, WorkStart::Started { doorbell: 6, work: 3 });
-        backend.ring(QUEUE, 6);
+        assert_eq!(started, WorkStart::Started { doorbell: MOVE_DOORBELL | 6, work: 1 });
+        backend.ring(QUEUE, MOVE_DOORBELL | 6);
         (backend, space)
     }
 
@@ -457,7 +457,7 @@ mod moves {
         // entries on the old ring run up to 8, including the move itself.
         let private = submission(NEW_RING, 3, 8, MOVE);
         let started = backend.start_work(&mut host, &ring_work(space, &private, MOVED));
-        assert_eq!(started, WorkStart::Started { doorbell: 8, work: 3 });
+        assert_eq!(started, WorkStart::Started { doorbell: MOVE_DOORBELL | 8, work: 1 });
         assert!(host.writes.iter().all(|&(at, _)| !(NEW_RING..NEW_RING + NEW_RING_BYTES).contains(&at)));
         assert!(host.writes.iter().any(|&(at, _)| at == OLD_RING + 4 * ENTRY_SIZE as u64));
     }
@@ -471,7 +471,7 @@ mod moves {
         host.writes.clear();
         let private = submission(NEW_RING, 3, 4, MOVE);
         let started = backend.start_work(&mut host, &ring_work(space, &private, MOVED));
-        assert_eq!(started, WorkStart::Started { doorbell: 4, work: 3 });
+        assert_eq!(started, WorkStart::Started { doorbell: MOVE_DOORBELL | 4, work: 1 });
         assert!(host.writes.contains(&(OLD_RING, 0)));
         assert!(host.writes.iter().all(|&(at, _)| at != NEW_RING));
     }
@@ -488,22 +488,22 @@ mod moves {
         let pending = queue(&backend).pending_move.expect("a move is pending");
         assert_eq!((pending.ring_address, pending.ring_entries), (NEW_RING, NEW_RING_ENTRIES));
         assert_eq!((pending.fence, pending.reached), (FENCE, MOVED));
-        assert_eq!(backend.queue_ring(QUEUE), Some(OLD_RING));
-        assert_eq!(queue(&backend).position, Some(6));
+        assert_eq!(backend.queue_ring(QUEUE), Some(NEW_RING));
+        assert_eq!(queue(&backend).position, Some(FIRST_POSITION_ON_NEW_RING));
     }
 
     #[test]
-    fn later_work_waits_for_the_move_and_stores_no_doorbell() {
+    fn later_work_can_prepare_before_the_old_fence_retires() {
         let mut host = MoveHost::new();
         let (mut backend, space) = moving(&mut host);
         host.fence.set(Ok(MOVED - 1));
         let doorbells = backend.device.rm.doorbells().len();
         let next = submission(NEW_RING, 2, 3, 0);
         let started = backend.start_work(&mut host, &ring_work(space, &next, MOVED + 1));
-        assert_eq!(started, WorkStart::Busy);
+        assert_eq!(started, WorkStart::Started { doorbell: 3, work: 2 });
         assert_eq!(backend.device.rm.doorbells().len(), doorbells);
-        assert_eq!(backend.queue_ring(QUEUE), Some(OLD_RING));
-        assert_eq!(queue(&backend).position, Some(6));
+        assert_eq!(backend.queue_ring(QUEUE), Some(NEW_RING));
+        assert_eq!(queue(&backend).position, Some(3));
         assert!(queue(&backend).pending_move.is_some());
     }
 
@@ -537,7 +537,7 @@ mod moves {
         let mut host = MoveHost::new();
         let (mut backend, _) = moving(&mut host);
         let soon = Instant::now() + MOVE_TIMEOUT / 2;
-        assert_eq!(backend.settle_move(&host, QUEUE, soon), Err(WorkStart::Busy));
+        assert_eq!(backend.settle_move(&host, QUEUE, soon), Ok(()));
         let late = Instant::now() + MOVE_TIMEOUT + Duration::from_secs(1);
         assert_eq!(backend.settle_move(&host, QUEUE, late), Err(WorkStart::QueueFailed));
         assert_eq!(queue(&backend).pending_move, None);
@@ -579,32 +579,28 @@ mod moves {
     mod growth;
 
     #[test]
-    fn a_short_submission_leaves_the_rest_of_the_ring_stale() {
-        let kept = |entries: u32| 8192 - entries - UNFINISHED_ENTRIES_LIMIT as u32;
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 3), kept(3));
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 100), kept(100));
-    }
-
-    #[test]
-    fn a_submission_longer_than_what_is_left_leaves_nothing_stale() {
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 8043), 0);
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 4192), 0);
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 4191), 1);
-    }
-
-    #[test]
-    fn the_stale_count_never_underflows() {
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(8192, 9000), 0);
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(512, 3), 0);
-        assert_eq!(NvidiaBackend::<FakeRm>::stale_entries(0, 0), 0);
-    }
-
-    #[test]
-    fn clearing_entries_wraps_at_the_end_of_the_ring() {
+    fn blackwell_growth_does_not_clear_unread_entries_in_a_busy_source_ring() {
         let mut host = MoveHost::new();
-        NvidiaBackend::<FakeRm>::clear_entries(&mut host, SpaceId(1), OLD_RING, 8, 6, 4);
-        let at = |index: u64| OLD_RING + index * ENTRY_SIZE as u64;
-        assert_eq!(host.writes, [(at(6), 0), (at(7), 0), (at(0), 0), (at(1), 0)]);
+        let (mut backend, space) = on_old_ring(&mut host);
+        // A long queue can contain holes. The in-flight work count is not
+        // a bound on the distance between the first and last occupied slots.
+        let end = 0xfde;
+        let count = 259;
+        let q = backend.queues.get_mut(&QUEUE).unwrap();
+        q.position = Some(end - count);
+        let QueueChannel::Ring { channel, .. } = &mut q.channel else { unreachable!() };
+        channel.follow_ring(&mut backend.device, 8192);
+        host.writes.clear();
+        let change = submission(NEW_RING, count, end, MOVE);
+        let started = backend.start_work(&mut host, &ring_work(space, &change, MOVED));
+        let tagged = MOVE_DOORBELL | u64::from(end);
+        assert_eq!(started, WorkStart::Started { doorbell: tagged, work: 1 });
+        assert!(host.writes.is_empty());
+        backend.ring(QUEUE, tagged);
+        let next = submission(NEW_RING, 2, 3, 0);
+        let started = backend.start_work(&mut host, &ring_work(space, &next, MOVED + 1));
+        assert_eq!(started, WorkStart::Started { doorbell: 3, work: 2 });
+        assert_eq!(backend.queue_ring(QUEUE), Some(NEW_RING));
     }
 }
 
