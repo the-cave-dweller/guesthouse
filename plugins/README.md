@@ -10,6 +10,8 @@ A host program runs as your user. Only install packages from a source you trust.
 
 For automatic Windows memory sharing, see the optional [Dynamic RAM Handler](Windows/shared-cpu/README.md#dynamic-ram-handler) variant of PC Workspace.
 
+For live disk accounting and snapshot-safe space monitoring, see [Dynamic Storage for Windows](Windows/dynamic-storage/).
+
 ## Make your first plugin
 
 1. Copy [Windows/session-status](Windows/session-status) to a folder called `my-status`. Its executable and manifest are the two files to edit.

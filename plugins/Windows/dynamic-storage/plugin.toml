@@ -1,0 +1,20 @@
+api = 1
+id = "dynamic-storage"
+name = "Dynamic Storage for Windows"
+version = "0.1.0"
+description = "Track virtual disk growth, released blocks and Linux free space. Open Optimize Drives in Windows on request. Keeps snapshots and capacity intact."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "change"
+kind = "choice"
+label = "Highlight image allocation changes of"
+choices = ["64 MiB", "256 MiB", "1 GiB", "4 GiB"]
+default = "1 GiB"
+
+[[setting]]
+key = "optimize"
+kind = "button"
+label = "Open Optimize Drives in Windows"
+default = false

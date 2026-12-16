@@ -2,7 +2,7 @@
 
 Use the **Plugins** tab in this fork to add features to an existing machine. Choose a plugin from the [Windows catalog](Windows/), or try [Windows Session Status](Windows/session-status/) first. It displays sign-in status and requires Python 3 on Linux.
 
-[Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
+[Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Storage](#track-disk-space) · [Remove a plugin](#update-or-remove-a-plugin)
 
 ## Install a ZIP
 
@@ -71,6 +71,12 @@ The status shows the current driver budget and its ceiling. Applications see the
 If a program checks memory on launch, wait for sign-in and choose **Prepare up to 8 GiB more for launch**. The controller requests 1 GiB at a time and checks the driver after each step. It usually keeps the extra room for 90 seconds after the last step. If the driver cannot add memory, check the [Full ceiling trade-offs](Windows/shared-cpu/README.md#dynamic-ram-handler) before changing the startup mode.
 
 To go back to manual allocation, turn the switch off, shut down Windows and start it again. Network and shared folder permissions are independent.
+
+## Track disk space
+
+Enable [Dynamic Storage for Windows](Windows/dynamic-storage/) for a machine with a standalone qcow2 system disk. With Windows running, compare **Disk** (virtual capacity), **Image** (allocated file space) and **Linux free** (on the image volume). Choose the size of changes to highlight. The setting only controls the display.
+
+Windows reports unused blocks through the existing discard path. After a large deletion, **Open Optimize Drives in Windows** lets you review the volume in the signed-in session if App Windows is enabled. Snapshots and shared extents can retain data. No step requires reducing the Windows partition or deleting a snapshot.
 
 ## Update or remove a plugin
 
