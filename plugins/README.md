@@ -8,7 +8,7 @@ This fork adds a **Plugins** tab on the Linux host. Pick a machine, choose **Plu
 
 A host program runs as your user. Only install packages from a source you trust. The file checks detect changes. They do not verify a publisher's identity.
 
-For automatic Windows memory sharing, see the optional [Dynamic RAM Handler](Windows/shared-cpu/#dynamic-ram-handler) variant of PC Workspace.
+For automatic Windows memory sharing, see the optional [Dynamic RAM Handler](Windows/shared-cpu/README.md#dynamic-ram-handler) variant of PC Workspace.
 
 ## Make your first plugin
 

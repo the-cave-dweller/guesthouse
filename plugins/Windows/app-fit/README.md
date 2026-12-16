@@ -1,6 +1,6 @@
 # Plasma Desktop Integration for Windows
 
-Use this plugin for individual Windows apps on Plasma. It works without SpatialHub or a CPU controller. The `events` permission follows the guest session. The viewer and local helper run with your account's access and use the existing Guesthouse channels for display, input and enabled integration features. Review sharing and termination options before enabling them.
+Use this plugin for individual Windows apps on Plasma. It works independently of other plugins. The `events` permission follows the guest session. The viewer and local helper run with your account's access and use the existing Guesthouse channels for display, input and enabled integration features. Review sharing and termination options before enabling them.
 
 For Linux Wayland desktops with App Windows enabled. This experimental viewer follows a signed-in Windows session and yields to Show Screen. A caption click reaches Windows on release. Dragging six logical pixels hands a move to the window manager. Drag the upper strip to free a tiled window.
 

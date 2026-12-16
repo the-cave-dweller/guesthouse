@@ -2,7 +2,7 @@
 
 Use the **Plugins** tab in this fork to add features to an existing machine. Choose a plugin from the [Windows catalog](Windows/), or try [Windows Session Status](Windows/session-status/) first. It displays sign-in status and requires Python 3 on Linux.
 
-[Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Games](#apply-game-effects) · [Remove a plugin](#update-or-remove-a-plugin)
+[Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
 ## Install a ZIP
 
@@ -15,7 +15,7 @@ The Linux program can start while the machine is running. If the ZIP includes a 
 
 ## Use Windows apps in Plasma
 
-Enable **App Windows**, sign in to Windows and open **Plasma Desktop Integration for Windows → Show Options**. Close **Show Screen** to see individual windows. The [Plasma plugin](Windows/app-fit/) runs independently of SpatialHub and PC Workspace.
+Enable **App Windows**, sign in to Windows and open **Plasma Desktop Integration for Windows → Show Options**. Close **Show Screen** to see individual windows. The [Plasma plugin](Windows/app-fit/) works on its own.
 
 | To do this | Choose this option |
 |---|---|
@@ -67,15 +67,9 @@ For example, a 16 GiB host reserves 4 GiB for Linux and the GPU. With no competi
 
 The status shows the current driver budget and its ceiling. Applications see the memory Windows has accepted. Firmware inventory can keep showing the startup size, and the commit limit can include the page file. Linux can reuse returned pages. The controller counts outstanding requests from other guests and checks paging and free memory before shrinking.
 
-If a program checks memory on launch, wait for sign-in and choose **Prepare up to 8 GiB more for launch**. The controller requests 1 GiB at a time and checks the driver after each step. It usually keeps the extra room for 90 seconds after the last step. If the driver cannot add memory, check the [Full ceiling trade-offs](Windows/shared-cpu/#dynamic-ram-handler) before changing the startup mode.
+If a program checks memory on launch, wait for sign-in and choose **Prepare up to 8 GiB more for launch**. The controller requests 1 GiB at a time and checks the driver after each step. It usually keeps the extra room for 90 seconds after the last step. If the driver cannot add memory, check the [Full ceiling trade-offs](Windows/shared-cpu/README.md#dynamic-ram-handler) before changing the startup mode.
 
 To go back to manual allocation, turn the switch off, shut down Windows and start it again. Network and shared folder permissions are independent.
-
-## Apply game effects
-
-[SpatialHub game depth](Windows/spatial-game-depth/) requires a compatible Linux viewer with the SpatialHub 3.6.14 controls. Enter Windows executable names separated by commas and re-enter full screen. **Game effects for all of Show Screen** is off by default. Enabling it processes the entire Windows picture, including the desktop.
-
-Use the Games profile in the left panel to control effects and where the viewer processes them. The game renders on the GPU assigned to the VM. Depth is estimated from the picture. To stop processing, clear the list and turn off the whole-screen option, or disable the plugin. Re-enter full screen to refresh the selection.
 
 ## Update or remove a plugin
 
