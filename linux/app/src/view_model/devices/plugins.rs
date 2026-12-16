@@ -66,39 +66,23 @@ fn row(fact: &PluginFact, free: bool) -> NoteVm<DevicesAction> {
     }
 }
 
-// The recommendation is for both desktops combined. A language or a size
-// change must never alter the switch, the grant, or the machine's saved RAM.
-fn memory_note(mib: u64, spanish: bool) -> String {
-    let detected = match (mib, spanish) {
-        (0, true) => "RAM del equipo desconocida".to_owned(),
-        (0, false) => "Host RAM unknown".to_owned(),
-        (_, true) => format!("Linux detecta {:.1} GiB", mib as f64 / 1024.0),
-        (_, false) => format!("Linux detects {:.1} GiB", mib as f64 / 1024.0),
+// Size the recommendation for the physical host, including Linux and the GPU.
+// A missing inventory must never look like a machine with zero RAM.
+fn memory_note(mib: u64) -> String {
+    let detected = match mib {
+        0 => "Host RAM unknown".to_owned(),
+        _ => format!("Linux detects {:.1} GiB", mib as f64 / 1024.0),
     };
-    if spanish {
-        format!(
-            "Aviso · Para trabajo ligero se recomiendan al menos 16 GiB en el equipo. {detected}. Los juegos pueden necesitar más."
-        )
-    } else {
-        format!(
-            "Warning · At least 16 GiB of host RAM recommended for light work. {detected}. Games may need more."
-        )
-    }
-}
-
-fn spanish_ui() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|value| !value.is_empty())
-        .is_some_and(|value| value.split(['_', '-', '.']).next() == Some("es"))
+    format!(
+        "Warning · We recommend at least 16 GiB of host RAM for light work. {detected}. Games may need more."
+    )
 }
 
 #[test]
 fn memory_recommendation_is_about_the_host() {
-    assert!(memory_note(8192, true).contains("8.0 GiB"));
-    assert!(memory_note(16384, false).contains("16 GiB of host RAM"));
-    assert!(!memory_note(0, false).contains("0.0 GiB"));
+    assert!(memory_note(8192).contains("Linux detects 8.0 GiB"));
+    assert!(memory_note(16384).contains("16 GiB of host RAM"));
+    assert!(memory_note(0).contains("Host RAM unknown"));
 }
 
 /// The row of a plugin's setting, the card's `n`th, with its value on this machine, or what is typed in
@@ -116,9 +100,7 @@ fn setting_row(
         && setting.kind == SettingKind::Toggle
         && fact.on.entry.manifest.capabilities().contains(&guesthouse_plugins_core::Capability::AdjustMemory);
     let subtitle = match setting.scope {
-        Scope::Machine if memory => {
-            memory_note(state.facts.as_ref().map_or(0, |f| f.host_ram_mib), spanish_ui())
-        }
+        Scope::Machine if memory => memory_note(state.facts.as_ref().map_or(0, |f| f.host_ram_mib)),
         Scope::Machine => "For this machine".to_owned(),
         Scope::App => "For every machine".to_owned(),
     };
@@ -148,10 +130,8 @@ fn setting_row(
             subtitle,
             info: if !memory {
                 String::new()
-            } else if spanish_ui() {
-                "Se aplica al apagar e iniciar Windows. El tamaño manual queda guardado para cuando desactives la función. El crecimiento depende del controlador de Windows.".into()
             } else {
-                "Takes effect after shutdown and startup. Your manual size is saved for when you turn it off. Growth depends on the Windows driver.".into()
+                "Shut down Windows and start it again to apply this change. Turning it off restores your manual RAM setting at the next start. Growth depends on the Windows driver.".into()
             },
             on: *value == SettingValue::Toggle(true),
             can_edit: free,

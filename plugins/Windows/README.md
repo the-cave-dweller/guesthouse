@@ -1,5 +1,7 @@
 # Windows guests on Linux
 
+[Installation, settings and removal](../GUIDE.md) · [Build a plugin](../README.md#make-your-first-plugin)
+
 | Plugin | What it does | How to package |
 |---|---|---|
 | [Plasma Desktop Integration for Windows](app-fit/) | Wayland windows, color and pointer sharing, Dolphin, folder links, System Monitor and selected app termination | Build the viewer first with its script |

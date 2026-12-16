@@ -7,7 +7,6 @@ import org.kde.plasma.workspace.dbus as DBus
 
 Faces.SensorFace {
     id: root
-    readonly property bool es: Qt.locale().name.startsWith("es")
     property var rows: []
     property bool online: false
     property bool waiting: false
@@ -51,12 +50,12 @@ Faces.SensorFace {
         Kirigami.SearchField {
             id: search
             Layout.fillWidth: true
-            placeholderText: root.es ? "Buscar por programa o PID de Windows" : "Search by program or Windows PID"
+            placeholderText: "Search by program or Windows PID"
         }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: root.es ? "Procesos con ventanas en Windows · Una fila por PID" : "Windows processes with windows · One row per PID"
+            text: "Windows apps · One row per process"
         }
         Controls.ScrollView {
             Layout.fillWidth: true
@@ -82,13 +81,13 @@ Faces.SensorFace {
                             text: row.modelData.exe
                         }
                         Controls.Label { text: "PID " + row.modelData.pid }
-                        Controls.Label { text: row.modelData.count + (root.es ? " vent." : " win.") }
+                        Controls.Label { text: row.modelData.count + (row.modelData.count === 1 ? " window" : " windows") }
                         Controls.Button {
-                            text: root.es ? "Cerrar ventana" : "Close window"
+                            text: "Close window"
                             onClicked: root.request(row.modelData.tag, "close")
                         }
                         Controls.Button {
-                            text: root.es ? "Forzar cierre" : "Force quit"
+                            text: "Force quit"
                             icon.name: "process-stop"
                             enabled: row.modelData.canEnd
                             onClicked: root.request(row.modelData.tag, "end")
@@ -98,8 +97,7 @@ Faces.SensorFace {
                 Kirigami.PlaceholderMessage {
                     anchors.centerIn: parent
                     visible: list.count === 0
-                    text: root.online ? (root.es ? "Sin resultados" : "No results")
-                                      : (root.es ? "Windows sin conexión" : "Windows offline")
+                    text: root.online ? "No results" : "Windows offline"
                 }
             }
         }

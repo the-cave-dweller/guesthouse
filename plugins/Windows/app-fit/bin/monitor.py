@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 
-from plasma import HERE, atomic, cli, desktop_env, desktop_path, identity, invoke, tr
+from plasma import HERE, atomic, cli, desktop_env, desktop_path, identity, invoke
 
 IFACE = "org.guesthouse.Windows"
 OBJECT = "/org/guesthouse/Windows"
@@ -134,9 +134,8 @@ name=section-0
                 or (action == "end" and not row["canEnd"])):
             return False
         title = f'{row["exe"]} · PID {row["pid"]} · {self.machine}'
-        text = (tr("Force this Windows process to quit? Unsaved changes in all its windows will be lost.",
-                   "¿Forzar el cierre de este proceso de Windows? Se perderán los cambios sin guardar de todas sus ventanas.")
-                if action == "end" else tr("Close one window in Windows?", "¿Cerrar una ventana en Windows?"))
+        text = ("Force this Windows process to quit? Unsaved changes in all its windows will be lost."
+                if action == "end" else "Close one window in Windows?")
         prompt = subprocess.Popen(["kdialog", "--title", title, "--warningyesno", text],
                                   stdin=subprocess.DEVNULL, env=desktop_env())
         self.pending = (prompt, tag, action)

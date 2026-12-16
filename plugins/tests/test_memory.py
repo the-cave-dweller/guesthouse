@@ -300,9 +300,9 @@ class MemoryTests(unittest.TestCase):
         plan = dict(total_mib=96057, available_mib=54*1024, keep_mib=16384, io_mib=2048,
                     ceiling_gib=75, configured_gib=24)
         show = desk["memory_plan"]
-        line = show({"memory_plan": plan}, True)
-        self.assertIn("36 GiB", line[5])
+        line = show({"memory_plan": plan})
+        self.assertIn("Conservative budget now 36 GiB", line[5])
         self.assertIn("75 GiB", line[4])
-        self.assertIn("0 GiB", show({"memory_plan": dict(plan, available_mib=1024)}, False)[5])
-        self.assertEqual(show({}, False), [])
-        self.assertEqual(show({"memory_plan": dict(plan, available_mib=-1)}, True), [])
+        self.assertIn("0 GiB", show({"memory_plan": dict(plan, available_mib=1024)})[5])
+        self.assertEqual(show({}), [])
+        self.assertEqual(show({"memory_plan": dict(plan, available_mib=-1)}), [])

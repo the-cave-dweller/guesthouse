@@ -16,7 +16,7 @@ def build(output):
         manifest = folder / "plugin.toml"
         source = manifest.read_text(encoding="utf-8")
         for old, new in [
-            ('version = "0.2.7"', 'version = "0.3.12"'),
+            ('version = "0.2.8"', 'version = "0.3.13"'),
             ('capabilities = ["events", "move-vcpus"]',
              'capabilities = ["events", "move-vcpus", "adjust-memory"]'),
         ]:

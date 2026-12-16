@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from plasma import APP, atomic, desktop_env, invoke, tr
+from plasma import APP, atomic, desktop_env, invoke
 
 KEY = 0x15000000  # Meta + Ctrl + Escape
 NATIVE = ["kwin", "Kill Window", "", ""]
@@ -240,9 +240,8 @@ class Selection:
             try:
                 end_selected(self.machine, dbus.Interface(self.bus.get_object(KWIN, "/KWin"), KWIN), *target)
             except Exception:
-                subprocess.Popen(["kdialog", "--passivepopup", tr(
-                    "Could not safely identify or end that application.",
-                    "No se pudo identificar o finalizar esa aplicación de forma segura."), "4"], env=desktop_env())
+                message = "Could not safely identify or end that application."
+                subprocess.Popen(["kdialog", "--passivepopup", message, "4"], env=desktop_env())
 
     def stop(self):
         self.enabled = self.picking = False

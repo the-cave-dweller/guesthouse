@@ -179,8 +179,6 @@ def installed(machine):
 
 def menu(machine, key, token, launcher=False):
     name, extensions = APPS[key]
-    local = {"choose": "Elegir otra aplicación de Windows…", "notepad": "Bloc de notas",
-             "wmplayer": "Reproductor de Windows Media"}.get(key, name)
     icon = {"notepad": "accessories-text-editor", "mspaint": "applications-graphics",
             "msedge": "internet-web-browser", "wmplayer": "multimedia-player",
             "choose": "application-x-executable"}.get(key, "computer")
@@ -194,7 +192,6 @@ def menu(machine, key, token, launcher=False):
         return f"""[Desktop Entry]
 Type=Application
 Name={name} · Windows ({machine})
-Name[es]={local} · Windows ({machine})
 Icon={icon}
 NoDisplay=true
 Terminal=false
@@ -211,12 +208,10 @@ Actions=windows;
 X-KDE-Protocol=file
 X-KDE-RequiredNumberOfUrls=1
 X-KDE-Submenu=Open in Windows ({machine})
-X-KDE-Submenu[es]=Abrir en Windows ({machine})
 X-Guesthouse-Owner={token}
 
 [Desktop Action windows]
 Name={name}
-Name[es]={local}
 Icon={icon}
 Exec=/usr/bin/python3 -B "{program}" request {token} {key} %f
 """
@@ -392,23 +387,15 @@ def shortcuts(machine, plan, remove):
     linux_links(machine, plan, remove)
 
 
-def tr(english, spanish):
-    env = desktop_env()
-    lang = next((env[k] for k in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG") if env.get(k)), "")
-    return spanish if re.split(r"[:_.-]", lang.lower())[0] == "es" else english
-
-
 def configure(machine):
     info = show(machine)
     existing = info.get("share")
     plan = read_plan(machine)
     if plan and existing == plan["root"]:
-        choice = dialog("--yesnocancel", "--yes-label", tr("Unlink", "Desvincular"),
-                        "--no-label", tr("Refresh shortcuts", "Actualizar accesos"),
-                        tr("Windows can write to ", "Windows puede escribir en ") + existing +
-                        tr("\nUnlink removes shortcuts now and disconnects the drive at shutdown. Files are kept.",
-                           "\nSe quitarán los accesos y se desconectará la unidad al apagar Windows. "
-                           "Se conservarán los archivos."))
+        choice = dialog("--yesnocancel", "--yes-label", "Unlink",
+                        "--no-label", "Refresh shortcuts",
+                        "Windows can write to " + existing +
+                        "\nUnlink removes shortcuts now and disconnects the drive at shutdown. Files are kept.")
         if choice.returncode not in (0, 1):
             return
         remove = choice.returncode == 0
@@ -417,28 +404,23 @@ def configure(machine):
         atomic(config(machine), json.dumps(plan))
         return
     if existing != "none":
-        dialog("--sorry", tr("This machine already shares a folder. It will be kept.",
-                             "Esta máquina ya tiene una carpeta compartida. Se conservará sin cambios."))
+        dialog("--sorry", "This machine already shares a folder. Its settings will stay in place.")
         return
     if plan and not plan["remove"]:
-        if dialog("--yesno", tr("Cancel the folder links scheduled for the next shutdown?",
-                                "¿Cancelar la vinculación pendiente para el próximo apagado?")).returncode == 0:
+        if dialog("--yesno", "Cancel the folder links scheduled for the next shutdown?").returncode == 0:
             config(machine).unlink(missing_ok=True)
         return
     dirs = known_dirs()
     if not dirs:
-        dialog("--sorry", tr("No available XDG folders.", "No se encontraron carpetas XDG disponibles."))
+        dialog("--sorry", "No available XDG folders.")
         return
     # The returned tags are stable roles, independent of path names and UI language.
     items = [part for key, path in dirs.items() for part in (key, str(path), "on")]
-    whole = tr("Share the entire folder, including existing files (select one folder only)",
-               "Compartir la carpeta completa con sus archivos actuales (elige solo una carpeta)")
-    text = tr("Windows ({}) can read, edit and delete files in a new Windows ({}) subfolder "
-              "in each selected location. The drive connects after shutting Windows down and starting it again.",
-              "Windows ({}) podrá leer, modificar y borrar archivos en una nueva subcarpeta Windows ({}) "
-              "de cada ubicación marcada. La unidad se conectará al apagar y volver a iniciar Windows.")
-    selection = dialog("--separate-output", "--ok-label", tr("Share selection", "Compartir selección"),
-                       "--checklist", text.format(machine, machine), *items, "DIRECT", whole, "off")
+    whole = "Share the entire folder, including existing files (select one folder only)"
+    text = (f"Windows ({machine}) can read, edit and delete files in a new Windows ({machine}) "
+            "subfolder in each selected location. To connect the drive, shut down Windows and start it again.")
+    selection = dialog("--separate-output", "--ok-label", "Share selection",
+                       "--checklist", text, *items, "DIRECT", whole, "off")
     if selection.returncode:
         return
     selected = set(selection.stdout.splitlines())
@@ -447,8 +429,7 @@ def configure(machine):
     if not selected.issubset(dirs):
         return
     if direct and len(selected) != 1:
-        dialog("--sorry", tr("To share existing files, select exactly one folder.",
-                             "Para compartir archivos existentes elige solo una carpeta."))
+        dialog("--sorry", "To share existing files, select exactly one folder.")
         return
     keys = [key for key in dirs if key in selected]
     if not keys:
@@ -461,7 +442,7 @@ def configure(machine):
         for path in places.values():
             link = Path(path) / ("Windows (" + machine + ")")
             if link.exists() or link.is_symlink():
-                dialog("--sorry", tr("This entry already exists ", "Ya existe una entrada en ") + str(link))
+                dialog("--sorry", f"An entry already exists at {link}.")
                 return
         if root.exists() or root.is_symlink():
             # Never include data from a previous pairing in a new share.
@@ -522,8 +503,7 @@ def send_file(machine, key, path):
     if share != "none" and resolved.is_relative_to(Path(share).resolve()):
         data = dict(relative=str(resolved.relative_to(Path(share).resolve())).replace("/", "\\"))
     else:
-        prompt = tr("Send a temporary copy of {} to Windows ({})? Use Save As to keep changes.",
-                    "¿Enviar una copia temporal de {} a Windows ({})? Usa Guardar como para conservar los cambios.")
+        prompt = "Send a temporary copy of {} to Windows ({})? Use Save As to keep changes."
         if dialog("--yesno", prompt.format(path.name, machine)).returncode:
             return
         data = dict(local=str(resolved), name=path.name)
@@ -668,6 +648,5 @@ if __name__ == "__main__":
             apply_after_stop(machine)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         if command != "apply":
-            dialog("--error", tr("The operation failed. Check the session and Plasma plugin.",
-                                 "No se pudo completar la operación. Verifica la sesión y el plugin de Plasma."))
+            dialog("--error", "The operation failed. Check the session and Plasma plugin.")
         raise SystemExit(1)

@@ -1,6 +1,6 @@
 # Writing a plugin
 
-[Build a first plugin](../plugins/README.md) · [Guía en español](../plugins/GUIA.md)
+[Build a first plugin](../plugins/README.md) · [Install and use plugins](../plugins/GUIDE.md)
 
 A plugin is a program of its own that works beside a machine: a bridge for a device, a viewer, a tool
 that watches the machine start and stop. Anyone can write one, in any language.

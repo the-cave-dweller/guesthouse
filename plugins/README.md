@@ -2,7 +2,7 @@
 
 In **Plugins**, select **Show Options** to manage one plugin at a time. Opening a different plugin folds the previous one. Permission and device confirmations stay visible.
 
-[Guía en español](GUIA.md) · [Windows](Windows/) · [macOS](MacOS/) · [API reference](../docs/plugins.md)
+[User guide](GUIDE.md) · [Windows](Windows/) · [macOS](MacOS/) · [API reference](../docs/plugins.md)
 
 This fork adds a **Plugins** tab on the Linux host. Pick a machine, choose **Plugins → Choose ZIP**, read the requested access, then choose **Install and Turn On**. Linux starts the companion when the machine runs. If the package includes a Windows component, Guesthouse installs it through the guest agent at the next full machine start. Check the plugin row and startup notices for any further steps. A restart stays in your hands.
 
@@ -27,7 +27,7 @@ You can also run `python3 plugins/pack.py my-status my-status.zip` with Python 3
 
 ## Give it a menu
 
-Add a setting to your manifest. Guesthouse draws it under your plugin in **Plugins**. Use the initial `settings` in the hello packet and handle later `settings` messages. Keep your feature's behavior inside your program. The host offers `toggle`, `choice`, `number` and `text`. See [PC Workspace for Windows](Windows/shared-cpu/plugin.toml) for a working choice.
+Add a setting to your manifest. Guesthouse draws it under your plugin in **Plugins**. Use the initial `settings` in the hello packet and handle later `settings` messages. Keep your feature's behavior inside your program. Use `toggle`, `choice`, `number` or `text` for a saved setting. See [PC Workspace for Windows](Windows/shared-cpu/plugin.toml) for a working choice.
 
 ```toml
 [[setting]]
@@ -36,6 +36,8 @@ label = "Show session status"
 kind = "toggle"
 default = true
 ```
+
+For a one-time action, use `kind = "button"` and `default = false`. Save the initial value from `hello` and act only when a later `settings` message changes it. For manual USB controls, use `kind = "usb"` and the same default. The host asks the user to select a device. The plugin gains no automatic USB access. Both controls apply to one machine.
 
 ## When you need Windows code
 

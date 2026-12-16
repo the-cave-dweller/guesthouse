@@ -29,7 +29,7 @@ def audio(kind):
     return "available" if endpoints else "none found"
 
 
-def memory_plan(data, spanish):
+def memory_plan(data):
     """Explain both limits using the same inventory that Hardware validated."""
     p = data.get("memory_plan")
     keys = ("total_mib", "available_mib", "keep_mib", "io_mib", "ceiling_gib", "configured_gib")
@@ -42,15 +42,6 @@ def memory_plan(data, spanish):
     # size as free again would double count those pages. This estimate uses only
     # Linux's available memory and keeps the desktop and GPU allowances intact.
     budget = min(limit, max(0, available - keep - io) // 1024)
-    if spanish:
-        return ["", "Dynamic RAM Handler · planificación",
-                f"Linux reconoce {total/1024:.2f} GiB y tiene {available/1024:.1f} GiB disponibles.",
-                f"Margen para Linux {keep/1024:.1f} GiB y para la GPU {io/1024:.1f} GiB.",
-                f"Valor manual guardado {configured} GiB. Máximo de hardware {limit} GiB.",
-                f"Presupuesto conservador ahora {budget} GiB, sin contar lo que devolvería esta VM.",
-                "Automático inicia con hasta la mitad de la RAM, con un máximo de 16 GiB. El crecimiento depende de Windows.",
-                "Para trabajo ligero se recomiendan al menos 16 GiB de RAM física en el equipo. Los juegos pueden necesitar más.",
-                "Esta consulta conserva tus ajustes."]
     return ["", "Dynamic RAM Handler",
             f"Linux sees {total/1024:.2f} GiB with {available/1024:.1f} GiB available.",
             f"Allowances for Linux and the GPU are {keep/1024:.1f} GiB and {io/1024:.1f} GiB.",
@@ -75,8 +66,7 @@ def report(vm, machine, plan=False):
         # Older hosts have no memory_plan field. Keep their device checks useful.
         try:
             data = json.loads(subprocess.check_output([vm, "plugins", "list", machine, "--json"], timeout=5))
-            language = os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG", "")
-            lines += memory_plan(data, language.lower().startswith("es"))
+            lines += memory_plan(data)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     inputs = any(Path("/sys/class/video4linux").glob("video*"))

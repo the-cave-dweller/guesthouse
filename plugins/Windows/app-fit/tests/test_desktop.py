@@ -87,7 +87,7 @@ class DesktopTest(unittest.TestCase):
             self.assertFalse(own.exists())
 
     def test_copy_requires_confirmation_and_one_file(self):
-        path = self.root / "prueba ágil.txt"
+        path = self.root / "café menu.txt"
         path.write_text("Example")
         with patch.object(plasma, "show", return_value={"share": "none"}), patch.object(plasma, "dialog") as ask, patch.object(plasma, "invoke") as call:
             ask.return_value.returncode = 1
@@ -101,14 +101,23 @@ class DesktopTest(unittest.TestCase):
         self.assertFalse(plasma.valid_document(path, "mspaint"))
         self.assertFalse(plasma.valid_document(path, "other"))
 
+    def test_dolphin_labels_stay_in_english_across_desktop_locales(self):
+        with patch.dict(os.environ, {"LANG": "es_MX.UTF-8", "LANGUAGE": "es"}):
+            menu = plasma.menu("pc", "notepad", "token")
+            self.assertIn("X-KDE-Submenu=Open in Windows (pc)", menu)
+            self.assertIn("Name=Notepad", menu)
+            self.assertNotIn("Name[", menu)
+            self.assertNotIn("X-KDE-Submenu[", menu)
+
     def test_shared_file_uses_relative_path(self):
-        path = self.root / "imagen.png"
+        path = self.root / "picture.png"
         path.touch()
         with patch.object(plasma, "show", return_value={"share": str(self.root)}), patch.object(plasma, "invoke") as call:
             plasma.send_file("pc", "mspaint", path)
             self.assertEqual(call.call_args.args[2], {"relative": path.name, "app": "mspaint.exe"})
 
     def test_localized_links_keep_the_files(self):
+        # This is a user-configured XDG path on a Spanish desktop.
         docs = self.root / "Documentos"
         docs.mkdir()
         folder = self.root / "shared" / "DOCUMENTS"
@@ -116,10 +125,10 @@ class DesktopTest(unittest.TestCase):
         plan = dict(root=str(folder.parent), dirs={"DOCUMENTS":str(docs)}, direct=False)
         plasma.linux_links("pc", plan, False)
         link = docs / "Windows (pc)"
-        (link / "archivo").write_text("dato")
+        (link / "file").write_text("data")
         plasma.linux_links("pc", plan, True)
         self.assertFalse(link.is_symlink())
-        self.assertEqual((folder / "archivo").read_text(), "dato")
+        self.assertEqual((folder / "file").read_text(), "data")
         link.write_text("personal")
         plasma.linux_links("pc", plan, False)
         plasma.linux_links("pc", plan, True)
@@ -152,7 +161,7 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(self.root.exists())
 
     def test_folder_batch_uses_roles_and_one_consent_for_every_locale(self):
-        names = ["桌面", "Mis archivos 仕事", "Téléchargements", "صور", "Видео", "音楽"]
+        names = ["桌面", "Home 仕事", "Téléchargements", "صور", "Видео", "音楽"]
         paths = {key: self.root / name for key, name in zip(plasma.FOLDERS, names)}
         for path in paths.values():
             path.mkdir()
@@ -173,6 +182,7 @@ class DesktopTest(unittest.TestCase):
             plasma.configure("pc")
             ask.assert_called_once()
             args = ask.call_args.args
+            self.assertIn("Share selection", args)
             self.assertEqual(args.count("on"), 6)
             self.assertEqual(args[-1], "off")
             plan = plasma.read_plan("pc")

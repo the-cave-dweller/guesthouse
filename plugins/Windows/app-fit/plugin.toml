@@ -2,7 +2,7 @@ api = 1
 id = "app-fit"
 name = "Plasma Desktop Integration for Windows"
 description = "Wayland app windows, optional color and cursor sharing, Dolphin actions and folder links. Uses the signed-in Windows account. Requires App Windows."
-version = "0.1.18"
+version = "0.1.19"
 run = "bin/host"
 capabilities = ["events"]
 

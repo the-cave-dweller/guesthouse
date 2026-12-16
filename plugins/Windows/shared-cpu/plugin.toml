@@ -2,7 +2,7 @@ api = 1
 id = "shared-cpu"
 name = "PC Workspace for Windows"
 description = "CPU placement, Linux memory headroom, hardware checks, local display aliases and manual USB controls. Does not rename devices in Windows."
-version = "0.2.7"
+version = "0.2.8"
 run = "bin/host"
 capabilities = ["events", "move-vcpus"]
 
