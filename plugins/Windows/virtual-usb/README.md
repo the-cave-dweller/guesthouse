@@ -2,6 +2,20 @@
 
 Use a Linux microphone or camera in a Windows VM while the host keeps the physical device. The guest sees standard USB audio and video devices. Their names follow the source. Their serial numbers are derived identifiers. No physical USB device is detached and hardware identifiers are not cloned.
 
+## Install the paired ZIP
+
+Use the Linux program and `virtual-usb.zip` from the same fork release. Install
+the ZIP from **Plugins**, review the permission and enable it before starting
+the machine. Guesthouse selects the matching QEMU only at VM startup.
+Disabling the plugin immediately revokes the streams and returns the next
+cold boot to the base executable. The host keeps all physical devices.
+See [verification and troubleshooting](../../../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
+
+A plugin-only ZIP built from this directory also works with an independently
+built, capture-enabled QEMU. The release ZIP contains a Linux x86-64 QEMU
+binary under `runtime/`. Its GPL source is in the same release's source
+archive, including the base tree, patches and build scripts.
+
 ## Requirements
 
 - Guesthouse for Linux with API 1, the `virtual-media` capability, a Windows machine with USB ports and the two capture models in [the matching QEMU build](../../../qemu/README.md). This plugin requests only `virtual-media`. It cannot ask Guesthouse to detach a physical USB device. An older host without this capability requires a matching host and QEMU build.

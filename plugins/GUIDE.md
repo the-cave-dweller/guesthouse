@@ -4,6 +4,30 @@ Use the **Plugins** tab in this fork to add features to an existing machine. Cho
 
 [Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
+## Install the Linux preview
+
+Use the Linux x86-64 archive and the plugin ZIPs from the **same fork release**.
+The separate upstream installer downloads upstream builds. This preview uses
+the same per-user installation and machine folders as Guesthouse. Close active
+VMs normally and back up important machine data before changing builds.
+
+Download the archive and `SHA256SUMS` to an empty directory. Add the individual
+ZIPs you want. Check that each downloaded file is listed and passes verification.
+Run the installer as your desktop user. Inspect the dry run before continuing.
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xf guesthouse-0.20.1-plugins.1-x86_64.tar.xz
+cd guesthouse-0.20.1-plugins.1-x86_64
+sh ./install.sh --linux --dry-run --payload="$PWD"
+sh ./install.sh --linux --payload="$PWD"
+```
+
+The installer checks host libraries and can request system dependencies
+and optional helpers. Keep the archive for reinstalls. Upstream updates
+can replace the fork's plugin support. Windows guest tools in this preview
+are unsigned. Verify their origin before installing them in your VM.
+
 ## Find a plugin for your machine
 
 Switch machines with **Plugins** open. The system name and count change with
@@ -90,20 +114,27 @@ Keep the Linux device connected. The plugin supplies a virtual device to
 Windows through the Linux audio and video session. No physical USB assignment
 or Windows plugin installer is needed.
 
-1. Use a Windows machine started with the matching Guesthouse and QEMU
-   builds. If the machine is running an older QEMU, save your work and shut
-   it down normally before starting the updated build.
-2. Enable **Virtual USB** for this machine. Review the `virtual-media`
-   permission. Open **Choose camera and microphone** and select a source.
+1. Shut down the Windows machine normally. Install `virtual-usb.zip` from
+   the same preview as the Linux program. The ZIP includes a second QEMU
+   with the capture models. Guesthouse verifies both binaries against the
+   installed release before using it. No root access or system QEMU changes
+   are needed to activate the plugin.
+2. Enable **Virtual USB** for this machine, review the `virtual-media`
+   permission and start the machine. Open **Choose camera and microphone** and select a source.
    Choose **Share** for each input you want Windows to see.
 3. Select the virtual device in the Windows application. A Windows preview
    also counts as a capture request. Closing the last capture stops that
    stream. **Disconnect** removes the virtual device. The next session
    starts with no selected sources.
 
+Turning off the plugin revokes active devices. The next full shutdown
+and start uses the base QEMU again. Restarting Windows inside the running VM
+keeps the existing process. For incompatible packages, see the
+[checks and recovery steps](../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
+
 Linux keeps its default devices. Concurrent use depends on PipeWire, the
 driver and the other application's access mode. If a device is absent, check
-the [input requirements](Windows/virtual-usb/#requirements) and whether
+the [input requirements](Windows/virtual-usb/README.md#requirements) and whether
 another program has exclusive access. Detection uses capabilities and the
 source's hardware path. The display's tracking hardware and controllers
 stay outside the picker. Physical USB assignment in PC Workspace is a

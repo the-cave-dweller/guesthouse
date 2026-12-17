@@ -35,6 +35,8 @@ mod events;
 mod host;
 mod link;
 mod machine;
+mod media_runtime;
+pub(crate) use media_runtime::{media_path, media_runtime, paired_media};
 mod nvidia;
 pub use nvidia::nvidia_adapters;
 pub(crate) use nvidia::{NvidiaControls, note_nvidia_card, running_nvidia_card};

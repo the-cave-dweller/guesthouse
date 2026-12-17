@@ -143,6 +143,8 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
         all["host_controls"] = json!({
             "nvidia_gpu_pv": guesthouse_plugins_core::NVIDIA_GPU_PV_VERSION,
             "virtual_media": 1,
+            "virtual_media_bundle": 1,
+            "virtual_media_paired": plugins::paired_media(context),
         });
         if let Some(machine) = machine {
             let cards: Vec<Value> = crate::plugins::nvidia_adapters(context, machine)

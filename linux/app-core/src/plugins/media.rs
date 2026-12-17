@@ -85,7 +85,7 @@ impl Device {
         if results.len() == args.len() && results.iter().all(|a| a.get("return").is_some()) {
             return Ok(local);
         }
-        Err("Virtual USB unavailable. Check that this machine started with a media-enabled Guesthouse QEMU and has a free USB port.".to_owned())
+        Err("Virtual USB unavailable. Use the matching Virtual USB ZIP, enable it, then restart the VM. Check for a free USB port and a media-enabled QEMU.".to_owned())
     }
 }
 

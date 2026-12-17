@@ -1,7 +1,8 @@
 # The QEMU patch
 
-The Linux build applies `qemu-gpupv.patch`, `qemu-host-loopback.patch` and
-`apply-usb-capture.sh` to QEMU 11.1.3 (commit `005c61c0ef6f`).
+The base Linux build applies `qemu-gpupv.patch` and `qemu-host-loopback.patch`
+to QEMU 11.1.3 (commit `005c61c0ef6f`). The optional second build adds
+`apply-usb-capture.sh` for the Virtual USB plugin.
 
 For a Windows guest, QEMU knows nothing about any GPU. It offers the guest the devices and VMBus channels it expects on Hyper-V, and passes every packet to a separate daemon over a socket.
 
@@ -25,7 +26,8 @@ ninja -C virgl-build install
 git clone --depth 1 --branch v11.1.3 https://gitlab.com/qemu-project/qemu.git
 cd qemu
 git am /path/to/qemu-gpupv.patch /path/to/qemu-host-loopback.patch
-sh /path/to/apply-usb-capture.sh "$PWD"
+# Only for the optional media variant
+# sh /path/to/apply-usb-capture.sh "$PWD"
 mkdir build && cd build
 PKG_CONFIG_PATH="$PWD/../../virgl/lib/pkgconfig" ../configure --target-list=x86_64-softmmu --enable-kvm \
   --enable-slirp --enable-dbus-display --enable-pipewire --audio-drv-list=pipewire --enable-libusb \
@@ -39,6 +41,53 @@ cp hw/misc/nvfwd/nvfwd-sensord ../../virgl/libexec/virgl_render_server .
 You'll need QEMU's usual build dependencies. A release comes with QEMU built, so this is only for building it yourself.
 
 To run this QEMU yourself, with the daemon beside it, see [standalone](../docs/standalone.md).
+
+## Pair a Virtual USB ZIP with a release
+
+Build the base and media variants from the same clean checkout on Linux
+x86-64 with separate build directories. With a source archive, use two
+fresh copies of the source directory because each carries its own QEMU
+tree. The default build uses the base variant. A build with
+`GUESTHOUSE_USB_CAPTURE=1` can also be used on its own with a plugin-only ZIP.
+
+```sh
+sh packaging/build-in-images.sh --out "$PWD/build/base" qemu
+GUESTHOUSE_USB_CAPTURE=1 sh packaging/build-in-images.sh --out "$PWD/build/media" qemu
+sh packaging/pair-virtual-usb.sh build/base/stage \
+    build/media/stage/qemu/build/qemu-system-x86_64 virtual-usb.zip
+```
+
+Pair **after** any stripping and the final QEMU build, **before** archiving
+the base payload. Use a new ZIP filename. Run the pairing script only on
+trusted build outputs. It checks both device lists with the bundled libraries,
+packages the media binary as data and records the two SHA-256 values in
+`qemu/build/virtual-media.sha256` in the base program. Publish both packages,
+their checksums and corresponding sources together. Regenerate the pair
+after rebuilding either executable.
+
+Guesthouse selects the sibling only for a Windows machine that has enabled
+and approved a package with the `virtual-media` grant. It verifies the base
+and the supplied `runtime/virtual-media.bin` against the installed pair,
+then atomically caches the verified copy with mode 0700 next to the base
+executable as `qemu-system-x86_64-media`. This keeps the same library search
+path, firmware and sandbox. The ZIP cannot select an arbitrary executable.
+No physical device is attached by the boot process.
+
+A different QEMU path, missing or incompatible data, or an unwritable program
+directory without a valid cache leaves the configured QEMU in use. Check
+`guesthouse-vm plugins list --json` for the [host controls](../docs/plugins.md#virtual-media-on-linux).
+Use the release ZIP and the matching program, approve updates, then shut
+down and start the machine. Removing the plugin leaves the inactive cache
+until the installation is replaced. After all machines have stopped it is
+safe to delete just that cached sibling.
+
+Run the installation test on a trusted pair with no actual guest devices.
+
+```sh
+GUESTHOUSE_TEST_PROGRAM="$PWD/build/base/stage" \
+GUESTHOUSE_TEST_USB_ZIP="$PWD/virtual-usb.zip" \
+cargo test --locked -p guesthouse-app-core --lib virtual_media_release_install -- --ignored
+```
 
 ## USB capture on a Linux host
 

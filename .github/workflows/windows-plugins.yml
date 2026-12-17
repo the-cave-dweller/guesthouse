@@ -2,7 +2,7 @@ name: Windows plugin ZIPs
 on:
   workflow_dispatch:
   push:
-    branches: [plugins]
+    branches: [main, plugins]
     paths:
       - 'plugins/Windows/**'
       - 'plugins/pack.py'

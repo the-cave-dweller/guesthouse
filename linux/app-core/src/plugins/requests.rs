@@ -214,5 +214,13 @@ impl Host<'_> {
 fn listed<'a>(list: &'a [UsbMatch], device: &UsbDevice) -> Option<&'a UsbMatch> {
     let vendor = u16::from_str_radix(&device.vendor, 16).ok()?;
     let product = u16::from_str_radix(&device.product, 16).ok()?;
+    // A physical handoff would detach the tracking camera or lens board
+    // from the Linux viewer. A vendor wildcard must not claim either.
+    if matches!(
+        (vendor, product),
+        (0x04e8, 0x20d7) | (0x354b, 0x0116 | 0x0118) | (0x04f2, 0xb70c | 0xb779 | 0xb7f4)
+    ) {
+        return None;
+    }
     list.iter().find(|usb| usb.matches(vendor, product))
 }

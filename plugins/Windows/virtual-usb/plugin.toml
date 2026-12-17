@@ -2,8 +2,8 @@ api = 1
 id = "virtual-usb"
 target = "windows"
 name = "Virtual USB · Camera and microphone"
-description = "Share PipeWire cameras and microphones on demand. Linux keeps the hardware. Pick sources each session. Requires virtual media support."
-version = "0.1.2"
+description = "Share PipeWire cameras and microphones on demand. Enable before starting Windows. Use the ZIP from the same release."
+version = "0.1.3"
 run = "bin/host"
 capabilities = ["virtual-media"]
 

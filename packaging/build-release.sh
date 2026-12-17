@@ -58,6 +58,7 @@ VIRGL_OPTIONS='-Dplatforms=egl -Dvenus=true -Ddrm-renderers=amdgpu-experimental,
 VIRGL_SERVER=virgl_render_server
 APP_ID=io.github.xnixy.Guesthouse
 ARCH=x86_64
+USB_CAPTURE=${GUESTHOUSE_USB_CAPTURE:-0}
 DISPLAY_DRIVER=${GUESTHOUSE_DISPLAY_DRIVER:-}
 TOOLS=${GUESTHOUSE_TOOLS:-}
 TOOLS_SETUP=guesthouse-tools-setup.exe
@@ -335,23 +336,29 @@ EOF
     done
 }
 
-# A cached QEMU tree can predate USB capture. Check the executable with
-# its staged libraries before shipping it with a host that grants virtual-media.
+# A cached QEMU source or build tree must not silently change the variant.
 check_capture_models() {
     models=$("$1" -no-user-config -nodefaults -device help) ||
         die "Cannot enumerate the packaged QEMU devices."
     for model in guesthouse-usb-mic guesthouse-usb-camera; do
         case "$models" in
-            *"name \"$model\","*) ;;
-            *) die "Packaged QEMU is missing $model." ;;
+            *"name \"$model\","*) found=1 ;;
+            *) found=0 ;;
         esac
+        [ "$found" = "$USB_CAPTURE" ] ||
+            die "Unexpected $model support. Use a clean output folder for each QEMU variant."
     done
 }
 
 stage_qemu() {
     build_virgl
     fetch_qemu
-    sh "$REPO/qemu/apply-usb-capture.sh" "$QEMU_TREE"
+    case "$USB_CAPTURE" in
+        0) [ ! -f "$QEMU_TREE/hw/usb/guesthouse-capture.h" ] ||
+            die "Use a clean QEMU source tree to build without virtual media." ;;
+        1) sh "$REPO/qemu/apply-usb-capture.sh" "$QEMU_TREE" ;;
+        *) die "GUESTHOUSE_USB_CAPTURE must be 0 or 1." ;;
+    esac
     configure_qemu
     build_qemu
     target=$OUT/stage/qemu/build
@@ -361,6 +368,7 @@ stage_qemu() {
         cp "$OUT/qemu-build/hw/misc/nvfwd/nvfwd-sensord" "$target/"
     bundle_libraries "$OUT/qemu-build/qemu-system-$ARCH" "$target/lib"
     check_capture_models "$target/qemu-system-$ARCH"
+    rm -f "$target/virtual-media.sha256" "$target/qemu-system-$ARCH-media"
     # Venus starts it. It needs only the host's GBM and the C library.
     cp "$VIRGL_PREFIX/libexec/$VIRGL_SERVER" "$target/"
     build_bridge_helper "$target"

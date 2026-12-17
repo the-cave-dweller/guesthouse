@@ -6,7 +6,7 @@
 
 [Linux plugin guide](plugins/GUIDE.md) · [Windows guests](plugins/Windows/)
 
-This fork adds an optional plugin catalog on Linux. Build the `plugins` branch for these features. The Guesthouse downloads, checks and releases linked below belong to the upstream project.
+This fork adds an optional plugin catalog on Linux. Get the [Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases) or build this fork's main branch. See the [installation instructions](plugins/GUIDE.md#install-the-linux-preview). The Guesthouse downloads, checks and releases linked below belong to the upstream project.
 
 **Share one GPU across your host and every virtual machine.**
 

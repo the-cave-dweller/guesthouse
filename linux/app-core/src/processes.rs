@@ -53,7 +53,11 @@ impl Qemu {
 /// Every process of this install's QEMU, oldest first, so a VM comes before any child it has forked.
 /// A macOS guest runs on a QEMU of its own, which counts as this install's too.
 pub fn qemu_processes(context: &Context) -> Vec<Qemu> {
-    let programs = [context.paths.qemu.clone(), crate::macos_part::file(&context.paths, MACOS_QEMU)];
+    let programs = [
+        context.paths.qemu.clone(),
+        crate::plugins::media_path(context),
+        crate::macos_part::file(&context.paths, MACOS_QEMU),
+    ];
     let ours =
         |words: &Words| programs.iter().any(|program| words[0] == program.as_os_str().as_encoded_bytes());
     let of_pid = |pid| {

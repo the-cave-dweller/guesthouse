@@ -362,8 +362,21 @@ matching answer before selecting another camera.
 
 This is an additive API 1 feature. Keep `api = 1` and the link hello at
 `v = 1`. Use a Windows target and request only `virtual-media` for this
-feature. Older hosts reject the unknown permission. The Linux build must
-include the [capture patch](../qemu/README.md#usb-capture-on-a-linux-host).
+feature. Older hosts reject the unknown permission. A media-enabled QEMU
+can be built separately or supplied in a [paired ZIP](../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
+
+`host_controls.virtual_media_bundle = 1` advertises image selection at boot.
+`host_controls.virtual_media_paired` reports whether the configured bundled
+QEMU has release pairing metadata. This value says nothing about the running
+process, current grants or attached devices. Missing fields mean the older
+standalone QEMU integration. No plugin can supply a path, arguments, hash
+allowlist or launch hook through this API. The runtime image is part of
+the package digest covered by the machine's approval.
+
+The physical USB API excludes recognized tracking cameras and lens boards
+even for an exact match. These stay with the Linux viewer throughout the
+game. The media grant never authorizes USB passthrough.
+
 Each machine can have at most one lease of each kind. The owning link
 controls removal. The host supplies fixed USB model and channel IDs.
 Closing the link revokes the stream even if a descriptor was duplicated.

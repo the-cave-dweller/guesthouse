@@ -228,6 +228,8 @@ fn nvidia_support_is_discoverable_before_a_plugin_is_installed() {
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["host_controls"]["nvidia_gpu_pv"], 2);
     assert_eq!(report["host_controls"]["virtual_media"], 1);
+    assert_eq!(report["host_controls"]["virtual_media_bundle"], 1);
+    assert_eq!(report["host_controls"]["virtual_media_paired"], false);
     assert_eq!(report["nvidia_adapters"], serde_json::json!([]));
 }
 

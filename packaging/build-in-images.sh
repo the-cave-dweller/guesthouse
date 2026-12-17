@@ -80,7 +80,7 @@ in_image() {
     [ -z "${BUILD_JOBS:-}" ] || jobs_env="$jobs_env -e BUILD_JOBS=$BUILD_JOBS"
     # shellcheck disable=SC2086 # empty, or a flag and its value, and no folder here has a space
     "$ENGINE" run --rm --security-opt label=disable "$AS_USER" -e "HOME=$OUT/home" $jobs_env \
-        -e "CARGO_TARGET_DIR=$OUT/target" -v "$OUT:$OUT" -v "$TREE:$TREE" $driver_mount $mcp_mount $mcp_env \
+        -e "GUESTHOUSE_USB_CAPTURE=${GUESTHOUSE_USB_CAPTURE:-0}" -e "CARGO_TARGET_DIR=$OUT/target" -v "$OUT:$OUT" -v "$TREE:$TREE" $driver_mount $mcp_mount $mcp_env \
         $tools_mount $tools_env -w "$TREE" "$1" \
         nice -n 19 sh packaging/build-release.sh --out "$OUT" $driver_flag "$2"
 }

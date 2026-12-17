@@ -4,7 +4,7 @@
 
 ## Download or build all ZIPs
 
-On the `plugins` branch, open **Actions → Windows plugin ZIPs** and download the **windows-plugins-linux-x86_64** artifact from a successful run. Extract the outer archive once. Run `sha256sum -c SHA256SUMS` in the extracted folder and install individual ZIPs in Guesthouse. `COMMIT` identifies the source revision. Choose either `shared-cpu.zip` or `shared-cpu-memory.zip` for PC Workspace. Both variants use the same plugin ID. [Virtual USB](virtual-usb/) requires a compatible host and QEMU even when installed from a ZIP.
+On the `main` or `plugins` branch, open **Actions → Windows plugin ZIPs** and download the **windows-plugins-linux-x86_64** artifact from a successful run. Extract the outer archive once. Run `sha256sum -c SHA256SUMS` in the extracted folder and install individual ZIPs in Guesthouse. `COMMIT` identifies the source revision. Choose either `shared-cpu.zip` or `shared-cpu-memory.zip` for PC Workspace. Both variants use the same plugin ID. The workflow produces a portable, plugin-only [Virtual USB](virtual-usb/) ZIP for hosts that already include capture support. For the paired Linux preview use **virtual-usb.zip from Releases**, which also carries its matching QEMU image. [Build a paired ZIP](../../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
 
 To build locally on Linux, install the Guesthouse build dependencies, the FUSE 3 development headers, Python 3.11 or later and unzip. From the repository root run `bash plugins/Windows/pack-all.sh target/my-zips` with a new output directory. The script uses a clean snapshot of HEAD and leaves local edits out of the packages.
 
