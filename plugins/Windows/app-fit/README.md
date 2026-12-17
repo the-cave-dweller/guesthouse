@@ -10,6 +10,8 @@ Restored windows fit within the logical work area reported by the compositor. On
 
 Rounded corners use the radius supplied by the Windows helper. On supported shared-memory SDR frames the viewer blends the edges with the desktop. Square windows, unsupported formats and frames without reliable corner information keep the normal rectangular presentation. The viewer uses the compositor's cursor shapes when available. No additional compositor extension is required.
 
+For the planned support for translucent window content and the limits of desktop crops, see [Plasma transparency](TRANSPARENCY.md).
+
 From the repository root, with the [Linux build dependencies](../../../CONTRIBUTING.md) and Python 3 installed, run
 
 ```bash
