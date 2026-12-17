@@ -11,7 +11,7 @@ the ZIP from **Plugins**, review the permission and enable it before starting
 the machine. Guesthouse selects the matching QEMU only at VM startup.
 Disabling the plugin immediately revokes the streams and returns the next
 cold boot to the base executable. The host keeps all physical devices.
-See [verification and troubleshooting](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
+See [verification and troubleshooting](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
 
 A plugin-only ZIP built from this directory also works with an independently
 built, capture-enabled QEMU. The release ZIP contains a Linux x86-64 QEMU
@@ -20,7 +20,7 @@ archive, including the base tree, patches and build scripts.
 
 ## Requirements
 
-- Guesthouse for Linux with API 1, the `virtual-media` capability, a Windows machine with USB ports and the two capture models in [the matching QEMU build](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/qemu/README.md). This plugin requests only `virtual-media`. It cannot ask Guesthouse to detach a physical USB device. An older host without this capability requires a matching host and QEMU build.
+- Guesthouse for Linux with API 1, the `virtual-media` capability, a Windows machine with USB ports and the two capture models in [the matching QEMU build](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/qemu/README.md). This plugin requests only `virtual-media`. It cannot ask Guesthouse to detach a physical USB device. An older host without this capability requires a matching host and QEMU build.
 - Python 3.10 or later, PySide6, a graphical session, local PipeWire with `pw-dump` and a system-installed session manager. The plugin runs as the desktop user. Linux session permissions still apply.
 - GStreamer with `gst-launch-1.0`, `pipewiresrc` supporting `target-object`, `use-bufferpool` and `on-disconnect=error`, raw audio and video conversion, scaling and rate support. MJPEG also needs `gst-inspect-1.0` and `jpegdec`.
 

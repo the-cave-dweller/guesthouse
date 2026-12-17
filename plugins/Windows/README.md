@@ -15,4 +15,4 @@ The current ZIPs use [API 1 manifests and programs](../api1/sources/) plus nativ
 | Camera and microphone experiments | [Virtual USB](virtual-usb/) |
 | NVIDIA startup experiments | [NVIDIA API](nvidia-api/) |
 
-The last two experiments require host features outside API 1. The original Dynamic RAM option also depends on host changes. For historical context see the [archived host documentation](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md).
+The last two experiments require host features outside API 1. The original Dynamic RAM option also depends on host changes. For historical context see the [archived host documentation](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md).

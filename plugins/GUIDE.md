@@ -1,14 +1,14 @@
 # Installing and managing plugins
 
 1. Choose a Linux Guesthouse build with **Plugins** in the machine view. Select the guest first.
-2. Open the latest successful run of [Windows plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/actions/workflows/windows-plugins.yml) or [macOS guest plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/actions/workflows/macos-plugins.yml). Download the artifact while signed in, or [build locally](BUILD.md).
-3. Extract the outer artifact once. Keep the individual ZIPs closed. The file named `COMMIT` identifies the source revision. Run `sha256sum -c SHA256SUMS` in the extracted folder to check the files for corruption.
+2. In the [compatibility table](../README.md#compatibility), choose the ZIP for your guest. For Windows to Plasma, check your Linux library version below.
+3. Keep the individual ZIP compressed. To check it, download [SHA256SUMS](https://github.com/the-cave-dweller/guesthouse-plugins/releases/latest/download/SHA256SUMS) next to the ZIP and run `sha256sum --ignore-missing -c SHA256SUMS`. Check that the ZIP you intend to install is listed as OK.
 4. In **Plugins**, choose the ZIP for the plugin you want. Review its publisher, license, program and requested access before granting permission. An external program runs with your Linux account's access. Install only code you trust.
 5. Enable it for the selected machine. If a plugin is incompatible, check the reason shown next to its name. A package with a new ID can coexist with an older edition. Disable the older edition before trying its replacement.
 
 ## Windows to Plasma on rolling Linux distributions
 
-The GitHub build uses Ubuntu 24.04. Its personal folder helper needs `libfuse3.so.3`. Some distributions, including newer CachyOS installations, ship `libfuse3.so.4` instead. If your distribution has only version 4, [build the Windows ZIPs locally](BUILD.md#windows-guests) and choose the resulting `app-fit-v1.zip`. This links the helper against your installed FUSE version. Do not rename the library or create a cross-version symlink. The other plugins do not use that helper.
+Run `ldconfig -p | grep libfuse3` on Linux. For `libfuse3.so.3` choose **app-fit-v1.zip**. For `libfuse3.so.4` choose **app-fit-v1-fuse4.zip**. [Both downloads](../README.md#windows-to-plasma) contain the same plugin with a different build of the folder helper. Install only one. If neither library is available, install your distribution’s FUSE 3 package or [build locally](BUILD.md#windows-guests) with its development files.
 
 ## First use
 

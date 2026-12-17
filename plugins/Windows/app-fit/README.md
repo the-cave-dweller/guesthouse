@@ -54,7 +54,7 @@ Rounded corners use the radius supplied by the Windows helper. Restored windows 
 
 **Window transparency** lets KWin show what is behind compatible translucent or shaped windows. The setting defaults to off. Explorer uses a separate approximation for its tab strip. Opacity and shape metadata require the updated Windows helper. Supported HDR captures can supply SDR overlays. See [Plasma transparency](TRANSPARENCY.md) for limits and verification.
 
-From the repository root, with the [Linux build dependencies](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/CONTRIBUTING.md) plus Python 3, a C compiler, pkg-config and the FUSE 3 development files installed, run
+From the repository root, with the [Linux build dependencies](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/CONTRIBUTING.md) plus Python 3, a C compiler, pkg-config and the FUSE 3 development files installed, run
 
 ```bash
 bash plugins/Windows/app-fit/pack.sh

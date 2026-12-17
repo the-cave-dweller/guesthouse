@@ -22,7 +22,7 @@ Select **Startup** before disabling the plugin if you changed placement manually
 
 ## Installation and testing
 
-The companion needs Python 3 on Linux, the [macOS extension](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md#macos-plugins-on-linux) and approval for session events, placement and CPU scheduling on this Mac. It requires neither a guest program nor a network connection. It works independently of Plasma and the display plugin.
+The companion needs Python 3 on Linux, the [macOS extension](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md#macos-plugins-on-linux) and approval for session events, placement and CPU scheduling on this Mac. It requires neither a guest program nor a network connection. It works independently of Plasma and the display plugin.
 
 From the repository root, build with Python 3.11 or newer and run the tests.
 

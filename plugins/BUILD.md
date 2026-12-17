@@ -4,7 +4,7 @@ Build on a Linux x86-64 host. Use a full clone so the Windows helper build can r
 
 ## Windows guests
 
-Install Python 3.11 or later, Git, unzip, tar, gzip, a C compiler, pkg-config, binutils, Rust and the development packages listed in the [Windows workflow](../.github/workflows/windows-plugins.yml). Use a fresh output directory.
+Install Python 3.11 or later, Git, unzip, tar, gzip, a C compiler, pkg-config, binutils, Rust and the development packages listed in the [packaging workflow](../.github/workflows/plugin-zips.yml). Use a fresh output directory.
 
 ```sh
 bash plugins/Windows/pack-all.sh target/windows-plugins
@@ -29,3 +29,18 @@ bash plugins/Apple/pack-all.sh target/macos-plugins
 ```
 
 Each output directory contains individual ZIPs, SHA256SUMS and COMMIT. See the [installation guide](GUIDE.md).
+
+
+## Automatic releases
+
+A push to `main` that changes plugins or the packaging workflow builds both guest catalogs. Maintainers can also run **Plugin ZIPs** from the Actions tab. Only the catalog repository publishes releases from its main branch. The build job has read-only access. A separate publishing job verifies the commit and checksums before uploading the ZIPs.
+
+Local builds use the installed FUSE 3 library. On a host with `libfuse3.so.3`, use `BUILD_FUSE4_VARIANT=1` to build the additional `libfuse3.so.4` package. This needs curl, Meson and Ninja. The [helper script](api1/fuse4.sh) checks the upstream archive’s SHA-256 and builds in a temporary folder. Neither ZIP bundles the library.
+
+```sh
+BUILD_FUSE4_VARIANT=1 bash plugins/Windows/pack-all.sh target/windows
+bash plugins/Apple/pack-all.sh target/macos
+python3 plugins/api1/check-catalog.py target/windows target/macos target/catalog
+```
+
+The final check requires every ZIP to match a download in the README. Add the package and its direct link in the same commit. List unsupported features without a download.

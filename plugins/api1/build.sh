@@ -35,6 +35,12 @@ for id in "${ids[@]}"; do
         done <"$src/components/required.txt"
     fi
     python3 -B "$here/pack.py" "$src" "$stage/packages/$id-v1.zip" --sistema
+    if [[ $id == app-fit && ${BUILD_FUSE4_VARIANT:-0} == 1 ]]; then
+        helper="$src/components/personal/bin/personal"
+        readelf -d "$helper" | grep -F 'Shared library: [libfuse3.so.3]'
+        bash "$here/fuse4.sh" "$helper"
+        python3 -B "$here/pack.py" "$src" "$stage/packages/app-fit-v1-fuse4.zip" --sistema
+    fi
 done
 if [[ "$1" == windows ]]; then
     python3 -B "$here/../pack.py" "$here/../Windows/spatial-game-depth" "$stage/packages/spatial-game-depth.zip"

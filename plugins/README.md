@@ -12,4 +12,4 @@ Start with the [official API 1 reference](https://github.com/ruxnlabs/guesthouse
 python3 plugins/pack.py path/to/my-plugin my-plugin.zip
 ```
 
-[Build the catalog](BUILD.md) · [Installation](GUIDE.md) · [Earlier extended API for reference only](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md)
+[Build the catalog](BUILD.md) · [Installation](GUIDE.md) · [Earlier extended API for reference only](https://github.com/the-cave-dweller/guesthouse-plugins/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md)
