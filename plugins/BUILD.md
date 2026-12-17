@@ -75,6 +75,8 @@ bash plugins/Windows/pack-all.sh "$out/windows"
 (cd "$out/windows" && sha256sum -c SHA256SUMS && cat COMMIT)
 ```
 
+The Plasma viewer builds in an `app-fit-overlay` subdirectory of the configured build cache. It patches the window metadata types in a temporary checkout. Keeping those artifacts separate lets the stock host and the other plugins build in any order.
+
 The same job runs under [Windows plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/actions/workflows/windows-plugins.yml). Extract the outer artifact once. Install the individual ZIPs in Guesthouse. Choose one PC Workspace variant. The generated `virtual-usb.zip` contains only the plugin and works with a host that already has the capture models. The paired release ZIP also contains the optional QEMU binary.
 
 ## Package plugins for macOS guests

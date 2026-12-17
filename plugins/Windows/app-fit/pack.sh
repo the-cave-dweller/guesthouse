@@ -28,7 +28,9 @@ git -C "$root" archive HEAD | tar -x -C "$temp/source"
     grep -qF 'The helper in the guest speaks version {found} of the messages, which this program does not.' linux/app-core/src/app_windows/link.rs
     git apply --no-index --check --whitespace=error "$here/viewer.patch"
     git apply --no-index "$here/viewer.patch"
-    export CARGO_TARGET_DIR="${APP_FIT_TARGET_DIR:-$root/target/app-fit-build}"
+    # This viewer patches window-cells and its consumers. Even when the caller
+    # shares a build cache with the host, their crate layouts must stay separate.
+    export CARGO_TARGET_DIR="${APP_FIT_TARGET_DIR:-$root/target/app-fit-build}/app-fit-overlay"
     # Preserve the version 1 wire format and check both readers before
     # packaging the optional viewer against a new Guesthouse checkout.
     cargo test --locked -p guesthouse-window-cells-core --lib
