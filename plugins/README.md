@@ -7,7 +7,7 @@ you want to use it.
 
 In **Plugins**, use the switch to the right of **Show Options** to turn a plugin on or off for the selected machine. Open **Show Options** for settings and actions. If a plugin is already on and an update needs approval, choose **Review Access** there. Opening a different plugin folds the previous one. Permission and device confirmations stay visible.
 
-[User guide](GUIDE.md) · [Windows](Windows/) · [macOS](MacOS/) · [API reference](../docs/plugins.md)
+[User guide](GUIDE.md) · [Build guide](BUILD.md) · [Windows](Windows/) · [macOS](MacOS/) · [API reference](../docs/plugins.md)
 
 This fork adds a **Plugins** tab on the Linux host. Pick a machine, choose **Plugins → Choose ZIP**, read the requested access, then choose **Install and Turn On**. If the plugin has a companion, Linux starts it when the machine runs. If the package includes a Windows component, Guesthouse installs it through the guest agent at the next full machine start. Check the plugin row and startup notices for any further steps. A restart stays in your hands.
 

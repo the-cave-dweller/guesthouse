@@ -1,8 +1,10 @@
 # Using Guesthouse plugins on Linux
 
-Use the **Plugins** tab in this fork to add features to an existing machine. Choose a plugin from the [Windows catalog](Windows/), or try [Windows Session Status](Windows/session-status/) first. It displays sign-in status and requires Python 3 on Linux.
+[Download the Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-1) · [Build from source](BUILD.md)
 
-[Install a ZIP](#install-a-zip) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
+**Guesthouse 0.20.1 · Plugins preview 1** runs on Linux x86-64 with glibc 2.39 or later. The packages below add features to Windows VMs. You can use Guesthouse without installing any of them. For a quick first test, try Windows Session Status on a Linux host with Python 3.
+
+[Choose a ZIP](#choose-a-zip) · [Install a ZIP](#install-a-zip) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
 ## Install the Linux preview
 
@@ -11,7 +13,7 @@ The separate upstream installer downloads upstream builds. This preview uses
 the same per-user installation and machine folders as Guesthouse. Close active
 VMs normally and back up important machine data before changing builds.
 
-Download the archive and `SHA256SUMS` to an empty directory. Add the individual
+Download `guesthouse-0.20.1-plugins.1-x86_64.tar.xz` and `SHA256SUMS` from **Assets** to an empty directory. Add the individual
 ZIPs you want. Check that each downloaded file is listed and passes verification.
 Run the installer as your desktop user. Inspect the dry run before continuing.
 
@@ -27,6 +29,28 @@ The installer checks host libraries and can request system dependencies
 and optional helpers. Keep the archive for reinstalls. Upstream updates
 can replace the fork's plugin support. Windows guest tools in this preview
 are unsigned. Verify their origin before installing them in your VM.
+
+## Choose a ZIP
+
+Download only the features you want. Install each ZIP as downloaded. Both PC Workspace builds share the same plugin ID, so pick one.
+
+| ZIP | Use it for | What to check first |
+|---|---|---|
+| `session-status.zip` | Check whether someone is signed in to Windows | Python 3 on Linux |
+| `app-fit.zip` | Show individual Windows apps in Plasma, integrate the tray and link folders | Enable App Windows, then sign in to Windows |
+| `work-apps.zip` | Launch a group of Windows apps together or automatically at sign-in | Enable App Windows before VM startup. Install KDialog on Linux |
+| `plasma-icons.zip` | Apply Plasma icons to supported folders and desktop items in Windows | Enable **Use Plasma icons in Windows** while signed in |
+| `shared-cpu.zip` | Manage CPU placement and inspect hardware | Standard PC Workspace |
+| `shared-cpu-memory.zip` | Add experimental dynamic RAM to PC Workspace | Replaces the standard variant. Review the extra memory permission |
+| `virtual-usb.zip` | Share a supported camera or microphone with Windows | Use the paired release ZIP and a complete shutdown and start |
+| `nvidia-api.zip` | Configure the GPU identity or native 64-bit NVAPI | Requires NVIDIA GPU-PV controls v2. Native NVAPI can affect DLSS |
+| `rtx-frame-generation.zip` | Request or restore the Cyberpunk 2077 6× multiplier | Use **Check GPU and Cyberpunk settings** first |
+
+See the [Windows catalog](Windows/) for each plugin's requirements. The **Actions** bundle is for developers. Its smaller Virtual USB ZIP needs a host already built with capture support. Use the ZIP in **Releases** with the Linux preview.
+
+### Separate project download
+
+`spatial-game-depth.zip` is an optional companion for the independent SpatialHub project. It connects fullscreen games and video to SpatialHub profiles. Skip it if you do not use that project. Guesthouse and all nine ZIPs above work independently of it. The companion includes its own README and Python source.
 
 ## Find a plugin for your machine
 
@@ -75,7 +99,7 @@ Enable **App Windows**, sign in to Windows and open **Windows to Plasma Translat
 |---|---|
 | Open Windows links and shared documents in Plasma | Turn on **Offer Plasma default apps in Windows** and use **Choose default apps in Windows**. Requires a writable share and confirmation in Plasma. |
 | Follow Plasma's light or dark mode and accent color | **Share Plasma appearance with Windows**. Turn it off while signed in to restore the previous colors. **Use the Plasma cursor** is a separate switch. |
-| Show Linux behind a translucent or shaped window | **Window transparency (SDR)** is off by default. It requires the updated Windows helper and a [supported capture format](Windows/app-fit/TRANSPARENCY.md). Older helpers keep the ordinary view. |
+| Show Linux behind a translucent or shaped window | **Transparency and high performance** is off by default. It requires the updated Windows helper and a [supported capture format](Windows/app-fit/TRANSPARENCY.md). Older helpers keep the ordinary view. |
 | Restore pinned shortcuts at sign-in | **Show pinned apps only while signed in**. Requires Plasma 6 and `qdbus6`. To keep the pins permanently, wait for them to reappear before turning this off. |
 | Open a file from Dolphin | **Open files from Dolphin in Windows**. Right-click a supported file and choose an app. Dolphin keeps the preference and can use the available Linux handler while Windows is offline. |
 | Switch between apps with KWin | In **App Windows**, use **Alt+Tab** or **Alt+Shift+Tab** to switch between Linux and Windows apps in the same list. In **Show Screen**, the focused viewer follows Guesthouse’s keyboard shortcut preference and Windows switches its own apps by default. |
@@ -93,9 +117,9 @@ menu at the clicked tray item, including on a side panel or another display.
 Private windows and commands that cannot be verified stay in Windows.
 Use **Choose visible menu and tray apps** in the plugin to hide an item.
 
-The viewer's tray menu also controls **Use Plasma icons** and the optional
-floating title and window buttons. See [window behavior](Windows/app-fit/)
-for supported file views, drag previews and controls.
+The viewer's tray menu also controls **Use Plasma icons** for the integrated viewer. This leaves the Windows icon associations untouched. For changes inside Windows itself, use the separate **Plasma Icons for Windows** plugin. **Floating title bar** and **Blur behind translucent title bars** control the frame. Use **Windows buttons on floating bar** in the tray menu to switch the window symbols. See [window behavior](Windows/app-fit/) for supported file views and drag previews.
+
+To bring Windows notifications into Plasma, enable **Windows notifications in Plasma**. For read-only access to Linux folders, use **Linux folders (read-only)**. Follow the sharing instructions below when Windows needs write access.
 
 ### Share folders and save changes
 
@@ -113,6 +137,8 @@ Use [Virtual USB](Windows/virtual-usb/) for ordinary audio and video inputs.
 Keep the Linux device connected. The plugin supplies a virtual device to
 Windows through the Linux audio and video session. No physical USB assignment
 or Windows plugin installer is needed.
+
+On Linux, check for Python 3.10 or newer, PySide6, a graphical session, PipeWire with a session manager and GStreamer with PipeWire support. The picker checks the source and its hardware path. A working device can be absent if the route cannot be verified. The guest receives standard USB video or audio with a generated serial number.
 
 1. Shut down the Windows machine normally. Install `virtual-usb.zip` from
    the same preview as the Linux program. The ZIP includes a second QEMU
@@ -140,32 +166,18 @@ source's hardware path. The display's tracking hardware and controllers
 stay outside the picker. Physical USB assignment in PC Workspace is a
 different operation and makes the selected hardware unavailable to Linux.
 
-## Use head tracking with Windows games
-
-For a supported 3D monitor, keep the tracking camera, lens controller and USB
-hub on Linux. The optional **SpatialHub game and video profiles** companion
-selects fullscreen games for the Linux viewer. Ordinary webcam sharing is
-independent of head tracking.
-
-1. Use SpatialHub 3.6.24 on Linux with the 0.2.0 companion. Check the
-   **running service** version after upgrading. Avoid a second service
-   trying to own the same display.
-2. In **App Windows**, add the game executable name to the companion's
-   game list and enter fullscreen again. For **Show Screen**, select the
-   game profile for that screen only if you want it applied to the whole
-   desktop. Automatic profile detection in Show Screen requires the
-   VirtualHub connection described in the companion's guide.
-3. Use the Linux game profile to adjust parallax. The Linux viewer combines
-   the game image and depth with the locally measured head position. The
-   Windows depth provider is optional. It does not need camera frames or
-   head coordinates.
-4. Leave fullscreen or close the game to finish that session. A separate
-   Linux session can keep tracking. Never attach the display's USB branch
-   to Windows to enable this feature.
-
 ## Choose startup apps and CPU settings
 
-[Startup Apps for Windows](Windows/work-apps/) requires App Windows and a signed-in guest. Use **Choose Windows apps** to select up to 16 programs. Try **Open selected apps now** before enabling **Open selected apps at Windows sign-in**. All accounts on the machine share the selection. A reconnect can launch the apps again. Use **Clear selection** before removal.
+### Startup Apps for Windows
+
+1. Install KDialog and Python 3 on Linux. Enable **App Windows** before starting the machine, then sign in to Windows.
+2. In **Plugins**, install `work-apps.zip`. Open **Startup Apps for Windows → Show Options → Choose Windows apps** and select up to 16 Start menu entries.
+3. Try **Open selected apps now**. For example, open your editor and terminal together. Automatic launch starts off.
+4. Enable **Open selected apps at Windows sign-in** only if every account on this VM should use that selection. Reconnecting to an existing session can launch the apps again.
+
+If a shortcut changes, select it again. Turning off automatic launch leaves open programs running. Use **Clear selection** before removal to erase the saved list. This plugin uses the built-in App Windows feature. The Plasma viewer plugin is optional.
+
+### PC Workspace
 
 [PC Workspace for Windows](Windows/shared-cpu/) manages CPU placement, local GPU and display labels, and device checks. **Balanced** can adjust placement as Linux load changes. Enter Windows game executable names separated by commas. Keep your keyboard, mouse and tracking devices on Linux. Unmount disks before lending them over USB and return borrowed devices when finished.
 
@@ -175,7 +187,7 @@ Install Windows normally first. The experimental **Dynamic RAM Handler** is an o
 
 > We recommend at least **16 GiB of physical RAM for the entire PC** for light work. Games may need more. With only 8 GiB, the desktop and GPU reserves can prevent a safe start. Swap does not increase the budget.
 
-1. From the repository root, run `python3 -B plugins/Windows/pack-memory.py shared-cpu-memory.zip` with Python 3.11 or later. Review and install the ZIP.
+1. Download `shared-cpu-memory.zip` from the release. Review and install the ZIP. Keep `shared-cpu.zip` if you plan to switch back.
 2. Enable **Dynamic RAM Handler (cold start)**. It starts off. Guesthouse keeps the manual Hardware setting for later.
 3. Leave **Windows startup RAM (incremental growth)** on **Automatic** to request half of physical RAM, bounded to 4–16 GiB. You can also request 8 or 16 GiB. Available Linux memory and hardware limits can lower the starting amount.
 4. Set **Dynamic RAM ceiling at next start**. **Automatic** uses the smaller of the host capacity and 48 GiB. **Host budget** uses the detected capacity rounded up to a whole GiB as the address range. Fixed 32 and 48 GiB options are also available. All modes respect the live budget.

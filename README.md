@@ -4,7 +4,7 @@
 
 # Guesthouse Plugin Fork
 
-[Linux plugin guide](plugins/GUIDE.md) · [Windows guests](plugins/Windows/)
+[Linux plugin guide](plugins/GUIDE.md) · [Build this fork](plugins/BUILD.md) · [Windows guests](plugins/Windows/)
 
 This fork adds an optional plugin catalog on Linux. Get the [Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases) or build this fork's main branch. See the [installation instructions](plugins/GUIDE.md#install-the-linux-preview). The Guesthouse downloads, checks and releases linked below belong to the upstream project.
 
@@ -79,14 +79,15 @@ curl -fsSL https://pkg.ruxn.com/install.sh | sh -s -- --os=macos --dry-run
 
 ## Building from source
 
-Each host builds on its own OS (no GPU required to compile or run unit tests):
+See the [Linux build guide](plugins/BUILD.md) for the plugin host, ZIP packages, optional Virtual USB build and installation tests. The workspace requires Rust 1.100 or later. A GPU is optional for compilation and unit tests.
 
-- **Linux** (Rust 1.95+, GPUI for the app, pure-Rust Wayland/X11/Vulkan without GTK for the screen, patched QEMU in `qemu/` to run VMs):
+- **Linux** (Rust 1.100+, GPUI for the app, pure-Rust Wayland/X11/Vulkan without GTK for the screen, patched QEMU in `qemu/` to run VMs):
   ```sh
-  cargo test
-  cargo build -p guesthouse-screen && cargo run -p guesthouse-app
+  cargo test --locked --workspace
+  cargo build --locked -p guesthouse-app-core --bins -p guesthouse-daemon -p guesthouse-screen
+  cargo run --locked -p guesthouse-app
   ```
-- **Windows 11** (Rust 1.95+, MSVC build tools):
+- **Windows 11** (Rust 1.100+, MSVC build tools):
   ```powershell
   cargo test
   cargo build --release -p guesthouse-service -p guesthouse-host-windows

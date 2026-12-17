@@ -2,7 +2,9 @@
 
 [Installation, settings and removal](../GUIDE.md) · [Build a plugin](../README.md#make-your-first-plugin)
 
-## Download or build all ZIPs
+## Download or build the catalog
+
+[Download the release](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-1) · [Build the host and plugin ZIPs](../BUILD.md)
 
 On the `main` or `plugins` branch, open **Actions → Windows plugin ZIPs** and download the **windows-plugins-linux-x86_64** artifact from a successful run. Extract the outer archive once. Run `sha256sum -c SHA256SUMS` in the extracted folder and install individual ZIPs in Guesthouse. `COMMIT` identifies the source revision. Choose either `shared-cpu.zip` or `shared-cpu-memory.zip` for PC Workspace. Both variants use the same plugin ID. The workflow produces a portable, plugin-only [Virtual USB](virtual-usb/) ZIP for hosts that already include capture support. For the paired Linux preview use **virtual-usb.zip from Releases**, which also carries its matching QEMU image. [Build a paired ZIP](../../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
 
@@ -14,7 +16,6 @@ To build locally on Linux, install the Guesthouse build dependencies, the FUSE 3
 |---|---|---|
 | [Windows to Plasma Translation Layer](app-fit/) | Wayland windows, optional SDR transparency, color and pointer sharing, Dolphin, Plasma default apps in Windows, folder links, System Monitor and selected app termination | Build the viewer first with its script |
 | [Plasma Icons for Windows](plasma-icons/) | Map supported folder and desktop icons for the signed-in user | Build with the plugin’s packaging script |
-| [Adaptive theme preview](plasma-style/) | Try the current Plasma style in a separate Windows test window | Build with the plugin’s packaging script |
 | [Virtual USB](virtual-usb/) | Share a selected Linux microphone or camera on demand with Windows | Package the plugin directory. Requires a host with virtual media support and the matching QEMU build |
 | [PC Workspace for Windows](shared-cpu/) | CPU placement, resource checks, manual USB and local display aliases | ZIP the folder directly |
 | [Dynamic RAM Handler](shared-cpu/README.md#dynamic-ram-handler) | Optional PC Workspace variant with an additional per-machine memory grant | Run `python3 -B plugins/Windows/pack-memory.py shared-cpu-memory.zip` from the repository root |

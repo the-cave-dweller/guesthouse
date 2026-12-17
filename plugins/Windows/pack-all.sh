@@ -22,9 +22,11 @@ mkdir "$temp/ready" "$temp/packages"
 windows="$temp/source/plugins/Windows"
 cache=${CARGO_TARGET_DIR:-"$root/target/windows-plugin-build"}
 cache=$(realpath -m -- "$cache")
-for manifest in "$windows"/*/plugin.toml; do
-    folder=$(dirname "$manifest")
-    name=$(basename "$folder")
+# Only public packages belong in release artifacts. New experiments stay
+# local until they are added to the catalog. PC Workspace also has a RAM build.
+catalog=(app-fit nvidia-api plasma-icons rtx-frame-generation session-status shared-cpu virtual-usb work-apps)
+for name in "${catalog[@]}"; do
+    folder="$windows/$name"
     if [[ -f "$folder/pack.sh" ]]; then
         key=${name^^}
         env "${key//-/_}_TARGET_DIR=$cache" bash "$folder/pack.sh" "$temp/ready"
