@@ -6,6 +6,10 @@
 4. In **Plugins**, choose the ZIP for the plugin you want. Review its publisher, license, program and requested access before granting permission. An external program runs with your Linux account's access. Install only code you trust.
 5. Enable it for the selected machine. If a plugin is incompatible, check the reason shown next to its name. A package with a new ID can coexist with an older edition. Disable the older edition before trying its replacement.
 
+## Windows to Plasma on rolling Linux distributions
+
+The GitHub build uses Ubuntu 24.04. Its personal folder helper needs `libfuse3.so.3`. Some distributions, including newer CachyOS installations, ship `libfuse3.so.4` instead. If your distribution has only version 4, [build the Windows ZIPs locally](BUILD.md#windows-guests) and choose the resulting `app-fit-v1.zip`. This links the helper against your installed FUSE version. Do not rename the library or create a cross-version symlink. The other plugins do not use that helper.
+
 ## First use
 
 - Start Windows and sign in for features that read apps, folders or icons. Windows to Plasma needs App Windows on Wayland. Its optional folder operations require sharing. Use the [plugin notes](api1/sources/app-fit-v1/README.md) to check prerequisites.
