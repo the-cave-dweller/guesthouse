@@ -49,7 +49,7 @@ again. See [Versions](#versions) for what persists across updates.
 ## Guest system selection
 
 A package may declare a top-level `target = "windows"` before any TOML tables.
-Use `windows`, `linux`, `android` or `plain` for a specific guest system.
+Use `windows`, `macos`, `linux`, `android` or `plain` for a specific guest system.
 Use `any` for a portable plugin.
 The target selects guests. It does not grant capabilities, choose the host OS,
 install software in the guest or change the link protocol. An older parser
@@ -57,7 +57,7 @@ can reject an unknown key. Check for the per-package `target` field in the JSON
 listing before distributing packages that rely on this field.
 
 Guesthouse infers a Windows target from a Windows payload, the NVIDIA GPU-PV
-extension or the `virtual-media` permission. A conflicting declaration fails
+extension or the `virtual-media` permission. The `macos` extension requires a macOS guest. A conflicting declaration fails
 validation. For older catalog packages without these markers, Guesthouse
 recognizes published IDs. Other undeclared packages remain portable.
 The display name and download folder do not affect selection.
@@ -383,10 +383,9 @@ Closing the link revokes the stream even if a descriptor was duplicated.
 Use the [plugin guide](../plugins/GUIDE.md#share-a-microphone-or-camera-with-windows)
 for capture behavior and compatibility.
 
-Head tracking for the Linux viewer uses a separate `events` companion.
-Selecting a game never grants permission to capture an input. The [game
-profile guide](../plugins/GUIDE.md#use-head-tracking-with-windows-games)
-describes the local pose path and how to end a session.
+Selecting a game never grants permission to capture an input. A separate
+[optional companion](../plugins/GUIDE.md#separate-project-download) can follow
+game sessions through the `events` permission.
 
 ### Optional Windows memory control
 
@@ -593,6 +592,7 @@ request the desired policy again.
 | `needs_guesthouse` | Optional minimum host release | A folder or ZIP requiring a newer build is rejected before replacement. |
 | `[guest.windows].version` | Windows payload release | The host also checks the payload declaration and hashes at startup. |
 | `virtual-media` | Optional API 1 permission | Check [host support](#virtual-media-on-linux) and the running QEMU's [USB capture models](../qemu/README.md#usb-capture-on-a-linux-host). |
+| `macos` | Optional Linux extension for installed macOS guests | Check [macOS host controls](#macos-plugins-on-linux). |
 | `nvidia_gpu_pv` | Optional host extension version | Check [host support](#nvidia-gpu-pv-controls-for-windows-on-linux) separately. |
 
 ### Updating an installation
@@ -664,6 +664,14 @@ The fork supports two additional per-machine rows, both with a boolean value and
 - `kind = "usb"` expands the host's manual USB controls. The user operates them
   directly, including any permission prompts. The companion learns only the
   expanded state. It receives no device control capability or inventory from this row.
+
+## macOS plugins on Linux
+
+Check `guesthouse-vm plugins list --json` for `host_controls.macos`. Version 1 is available in Plugins preview 2. The manifest uses `api = 1`, `target = "macos"` and `macos = 1`. Unknown extensions fail before installation. The host checks the machine type and installation state before granting access or using an approval.
+
+[Display Resolution](../plugins/Apple/display-resolution/plugin.toml) is a settings-only example. Use a single machine-scoped choice named `macos_resolution`, no program and no capabilities. The default `Guesthouse setting` leaves the saved resolution in effect. Other choices are `Match monitor`, `Match desktop` and decimal `WIDTHxHEIGHT` pairs from 1024 × 720 through 3840 × 2160. The Linux launcher reads the approved setting at a full start and passes a checked size to the display device. Conflicting choices or an unavailable monitor probe leave the saved size in effect.
+
+[CPU Sharing](../plugins/Apple/mac-cores/) uses the standard version 1 link with `machine.os = "macos"`. It requests `events`, `schedule-vcpus` and `move-vcpus` separately. See [Linux scheduling](#linux-scheduling) for lease and placement behavior.
 
 ## NVIDIA GPU-PV controls for Windows on Linux
 

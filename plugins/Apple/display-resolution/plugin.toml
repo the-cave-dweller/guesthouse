@@ -1,0 +1,16 @@
+api = 1
+target = "macos"
+macos = 1
+id = "display-resolution"
+name = "Display Resolution for macOS"
+version = "0.1.1"
+description = "Choose the macOS display size at each full start. Follow the Linux monitor, use desktop scaling or select a fixed size. Keeps the saved VM setting."
+capabilities = []
+
+[[setting]]
+key = "macos_resolution"
+kind = "choice"
+scope = "machine"
+label = "Resolution at next full start"
+choices = ["Guesthouse setting", "Match monitor", "Match desktop", "1280x720", "1280x800", "1366x768", "1440x900", "1600x900", "1600x1200", "1920x1080", "1920x1200", "2560x1080", "2560x1440", "2560x1600", "3440x1440", "3840x2160"]
+default = "Guesthouse setting"

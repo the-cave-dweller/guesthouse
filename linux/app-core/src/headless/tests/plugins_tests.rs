@@ -226,6 +226,7 @@ fn nvidia_support_is_discoverable_before_a_plugin_is_installed() {
     let (text, result) = said(&context, "plugins list win --json");
     result.unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["host_controls"]["macos"], 1);
     assert_eq!(report["host_controls"]["nvidia_gpu_pv"], 2);
     assert_eq!(report["host_controls"]["virtual_media"], 1);
     assert_eq!(report["host_controls"]["virtual_media_bundle"], 1);
@@ -372,4 +373,34 @@ fn a_setting_stays_protected_until_the_last_dependent_plugin_is_off() {
     assert_eq!(owners(), None);
     assert!(crate::app_windows::is_on(&context, &machine));
     run("set win app-windows off");
+}
+
+#[test]
+fn old_windows_icons_and_theme_stay_off_the_mac_plugins_card() {
+    let scratch = Scratch::new();
+    let context = scratch_context(&scratch);
+    let mut mac = make(&context, "mac", "Mac", Kind::Plain);
+    mac.opencore = "/OpenCore".into();
+    mac.installing = false;
+    mac.save(&context).unwrap();
+    make(&context, "win", "Windows", Kind::Windows);
+    for id in ["plasma-icons", "plasma-style", "mac-cores", "display-resolution", "watcher"] {
+        let file = scratch.write(&format!("download/{id}/plugin.toml"), WATCHER.replace("watcher", id));
+        crate::plugins::install(&context, file.parent().unwrap()).unwrap();
+    }
+    for (machine, ids) in [
+        ("mac", ["display-resolution", "mac-cores", "watcher"]),
+        ("win", ["plasma-icons", "plasma-style", "watcher"]),
+    ] {
+        let (out, result) = said(&context, &format!("plugins list {machine} --json"));
+        result.unwrap();
+        let data: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let mut found: Vec<_> =
+            data["plugins"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        found.sort();
+        assert_eq!(found, ids);
+    }
+    for request in ["enable mac plasma-icons", "enable mac plasma-style", "enable win mac-cores"] {
+        assert!(said(&context, &format!("plugins {request}")).1.is_err());
+    }
 }

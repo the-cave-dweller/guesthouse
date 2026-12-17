@@ -119,6 +119,9 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
                     "capabilities": manifest.capabilities,
                     "settings": manifest.settings,
                 });
+                if let Some(version) = manifest.macos {
+                    item["macos"] = json!(version);
+                }
                 if let Some(version) = manifest.nvidia_gpu_pv {
                     item["nvidia_gpu_pv"] = json!(version);
                 }
@@ -141,6 +144,7 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
         // Consumers can check the extension before trying to install its ZIP.
         // Addresses are selector values, not guest PCI IDs.
         all["host_controls"] = json!({
+            "macos": guesthouse_plugins_core::MACOS_VERSION,
             "nvidia_gpu_pv": guesthouse_plugins_core::NVIDIA_GPU_PV_VERSION,
             "virtual_media": 1,
             "virtual_media_bundle": 1,

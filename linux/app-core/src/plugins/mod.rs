@@ -31,6 +31,8 @@
 //!   Windows payloads and takes out the ones no longer wanted (`payloads`).
 
 mod companion;
+mod display;
+pub(crate) use display::macos_resolution;
 mod events;
 mod host;
 mod link;

@@ -4,7 +4,7 @@
 
 ## Download or build the catalog
 
-[Download the release](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-1) · [Build the host and plugin ZIPs](../BUILD.md)
+[Download the release](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-2) · [Build the host and plugin ZIPs](../BUILD.md)
 
 On the `main` or `plugins` branch, open **Actions → Windows plugin ZIPs** and download the **windows-plugins-linux-x86_64** artifact from a successful run. Extract the outer archive once. Run `sha256sum -c SHA256SUMS` in the extracted folder and install individual ZIPs in Guesthouse. `COMMIT` identifies the source revision. Choose either `shared-cpu.zip` or `shared-cpu-memory.zip` for PC Workspace. Both variants use the same plugin ID. The workflow produces a portable, plugin-only [Virtual USB](virtual-usb/) ZIP for hosts that already include capture support. For the paired Linux preview use **virtual-usb.zip from Releases**, which also carries its matching QEMU image. [Build a paired ZIP](../../qemu/README.md#pair-a-virtual-usb-zip-with-a-release).
 

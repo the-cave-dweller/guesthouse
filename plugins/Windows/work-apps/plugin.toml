@@ -1,7 +1,8 @@
 api = 1
+target = "windows"
 id = "work-apps"
 name = "Startup Apps for Windows"
-version = "0.1.0"
+version = "0.1.1"
 description = "Choose Start menu apps for this VM. Requires App Windows and KDialog. Automatic launch is optional and applies to all Windows sign-ins on this machine."
 run = "bin/host"
 capabilities = ["events"]

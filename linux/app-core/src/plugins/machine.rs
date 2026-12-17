@@ -81,6 +81,9 @@ pub fn check_plugin_target(manifest: &guesthouse_plugins_core::Manifest, machine
             manifest.guest_system().label()
         )));
     }
+    if manifest.guest_system() == GuestSystem::Macos && machine.installing {
+        return Err(Failure("Finish installing macOS before enabling this plugin.".into()));
+    }
     Ok(())
 }
 

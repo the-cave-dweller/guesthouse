@@ -1,0 +1,25 @@
+api = 1
+target = "macos"
+macos = 1
+id = "mac-cores"
+name = "CPU Sharing for macOS"
+version = "0.1.1"
+description = "Follow the Linux scheduler and yield under sustained CPU pressure. Optionally choose a group of cores for this Mac."
+run = "bin/host"
+capabilities = ["events", "move-vcpus", "schedule-vcpus"]
+
+[[setting]]
+key = "placement"
+kind = "choice"
+scope = "machine"
+label = "CPU placement"
+choices = ["Startup", "Physical cores", "Cache only", "Other cores"]
+default = "Startup"
+
+[[setting]]
+key = "policy"
+kind = "choice"
+scope = "machine"
+label = "Sharing with Linux"
+choices = ["Follow Linux", "Normal", "Background"]
+default = "Follow Linux"

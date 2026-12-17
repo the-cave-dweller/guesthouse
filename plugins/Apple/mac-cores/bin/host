@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Share a Mac's vCPU time through the Linux Guesthouse plugin link."""
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess
+import time
+
+PLUGIN = "mac-cores"
+TARGETS = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+AUTO = "Follow Linux"
+
+
+def scheduler(root=Path("/sys/kernel/sched_ext")):
+    """A live or transitioning sched_ext policy owns its own scheduling decisions."""
+    try:
+        state = (root / "state").read_text().strip()
+    except FileNotFoundError:
+        # Kernels without sched_ext still expose normal CPU pressure counters.
+        state = "disabled"
+    except OSError:
+        return "Unknown scheduler"
+    if state == "disabled":
+        return "Linux"
+    if state == "enabled":
+        try:
+            name = (root / "root/ops").read_text().strip()
+            if name.isascii() and name.isprintable():
+                return "sched_ext " + name[:32]
+        except OSError:
+            pass
+    return "sched_ext"
+
+
+def pressure(path=Path("/proc/pressure/cpu")):
+    # Waiting runnable work is a better signal here than a busy Mac boot CPU.
+    # Never treat an unavailable pressure reading as proof of contention.
+    try:
+        for row in path.read_text().splitlines():
+            if row.startswith("some "):
+                fields = dict(pair.split("=", 1) for pair in row.split()[1:])
+                value = float(fields["avg10"])
+                return value if 0 <= value <= 100 else None
+    except (OSError, KeyError, ValueError):
+        pass
+    return None
+
+
+class Balance:
+    def __init__(self):
+        self.busy = self.quiet = 0
+        self.background = False
+
+    def sample(self, owner, wait):
+        # Release our own batch lease as soon as an external scheduler takes
+        # over. The host restores only policies that it still owns.
+        if owner != "Linux" or wait is None:
+            self.busy = self.quiet = 0
+            self.background = False
+        else:
+            self.busy = self.busy + 1 if wait >= 8 else 0
+            self.quiet = self.quiet + 1 if wait < 2 else 0
+            if self.busy >= 3:
+                self.background = True
+            elif self.quiet >= 15:
+                self.background = False
+        return self.background
+
+
+def cpu_count(machine):
+    program = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if program.is_absolute() and machine and not machine.startswith("-"):
+        try:
+            result = subprocess.check_output(
+                [program / "guesthouse-vm", "show", machine, "--json"],
+                stdin=subprocess.DEVNULL, timeout=4)
+            count = int(json.loads(result)["cores"])
+            return count if 0 < count <= 8192 else None
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def physical_target(count, root=Path("/sys/devices/system/cpu")):
+    # Use the full sibling list as a core ID across sockets. Pick a thread
+    # inside our cpuset even when the first sibling is unavailable.
+    groups = {}
+    try:
+        for cpu in sorted(os.sched_getaffinity(0)):
+            siblings = (root / f"cpu{cpu}/topology/core_cpus_list").read_text().strip()
+            if not siblings:
+                return None
+            groups.setdefault(siblings, cpu)
+    except OSError:
+        return None
+    if not count or count > len(groups):
+        return None
+    # Compress consecutive IDs to fit the API's 256-byte CPU list.
+    ranges = []
+    for cpu in groups.values():
+        if ranges and ranges[-1][1] + 1 == cpu:
+            ranges[-1][1] = cpu
+        else:
+            ranges.append([cpu, cpu])
+    target = ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+    return target if len(target) <= 256 else None
+
+
+def run(link, machine):
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    def receive():
+        data = link.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        packet = json.loads(data)
+        if not isinstance(packet, dict):
+            raise ValueError
+        return packet
+
+    send("hello", v=1, plugin=PLUGIN)
+    hello = receive()
+    target = hello.get("machine", {})
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != PLUGIN
+            or not machine or target.get("id") != machine or target.get("os") != "macos"
+            or not {"events", "schedule-vcpus", "move-vcpus"}.issubset(hello.get("granted", []))):
+        return
+    options = hello["settings"]
+    send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
+    serial = 1
+    ready = False
+    pending = None
+    next_request = 0
+    while True:
+        now = time.monotonic()
+        wake = None
+        if ready:
+            if now >= sample_at:
+                owner = scheduler()
+                policy = options["policy"]
+                wait = pressure() if policy == AUTO and owner == "Linux" else None
+                background = (balance.sample(owner, wait) if policy == AUTO
+                              else policy == "Background")
+                sample_at = now + 1
+            wake = sample_at
+            if pending and now >= pending[3]:
+                send("status", level="warn", text="CPU request timed out. Releasing the scheduling lease.")
+                return
+            # Keep one request in flight. Changing a setting while an answer
+            # is on the way must still reconcile against what the host applied.
+            desired = {"policy": background, "placement": options["placement"]}
+            change = next((k for k, v in desired.items()
+                           if applied[k] != v and rejected.get(k) != v), None)
+            if not pending and change:
+                if now < next_request:
+                    wake = min(wake, next_request)
+                else:
+                    serial += 1
+                    value = desired[change]
+                    if change == "policy":
+                        send("schedule-vcpus", id=serial, background=value)
+                    else:
+                        to = physical_target(count) if value == "Physical cores" else TARGETS.get(value)
+                        if not to:
+                            rejected[change] = value
+                            continue
+                        send("move-vcpus", id=serial, to=to)
+                    pending = serial, change, value, now + 10
+                    next_request = now + 2.5
+            if not pending and not change:
+                failed = [k for k in desired if desired[k] != applied[k]]
+                detail = "Background" if applied["policy"] else "Default scheduling"
+                if owner == "Linux" and policy == AUTO and wait is None:
+                    detail += " (CPU pressure unavailable)"
+                status = f"{owner} · {detail} · {applied['placement']}"
+                if failed:
+                    status += ". Check CPU " + " and ".join(failed) + " settings."
+                if status != last_status:
+                    send("status", level="warn" if failed else "ok", text=status[:200])
+                    last_status = status
+        timeout = None if wake is None else max(0, wake - time.monotonic())
+        if not select.select([link], [], [], timeout)[0]:
+            continue
+        msg = receive()
+        t = msg.get("t")
+        if t == "revoked":
+            return
+        if t == "event":
+            kind = msg.get("kind")
+            if kind in ("stopping", "stopped"):
+                return
+            if kind == "qemu-replaced":
+                ready, pending = False, None
+            elif kind == "start-finished" and not ready:
+                # No pinning request on initial enable. Preserve even a live
+                # placement made outside the plugin until the user asks.
+                applied = {"policy": False, "placement": "Startup"}
+                rejected = {}
+                last_status = None
+                count = cpu_count(machine)
+                balance, sample_at, ready = Balance(), 0, True
+        elif t == "settings":
+            updated = msg["settings"]
+            if ready and updated != options:
+                if updated["policy"] != options["policy"]:
+                    balance, sample_at = Balance(), 0
+                rejected.clear()
+            options = updated
+        elif t == "answer":
+            if msg.get("id") == 1 and msg.get("ok") is not True:
+                return
+            if pending and msg.get("id") == pending[0]:
+                _, key, value, _ = pending
+                pending = None
+                if msg.get("ok") is True:
+                    applied[key] = value
+                    rejected.pop(key, None)
+                elif key == "policy" and not value:
+                    # Closing the link also asks the host to release its lease.
+                    return
+                else:
+                    rejected[key] = value
+
+
+if __name__ == "__main__":
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
+        link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            run(link, os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pass

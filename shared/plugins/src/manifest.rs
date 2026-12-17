@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 /// The plugin API this build speaks. A manifest says which it was made for, and another is refused.
 pub const API_VERSION: u32 = 1;
 /// The Linux host owns these operations. A package can only expose their fixed settings.
+pub const MACOS_VERSION: u32 = 1;
+pub const MACOS_RESOLUTION: &str = "macos_resolution";
 pub const NVIDIA_GPU_PV_VERSION: u32 = 2;
 pub const NVIDIA_ADAPTER: &str = "nvidia_adapter";
 pub const SAVED_ADAPTER: &str = "Machine setting";
@@ -49,6 +51,9 @@ pub struct Manifest {
     /// Optional host extension. Earlier parsers reject unknown fields before install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_gpu_pv: Option<u32>,
+    /// Optional Linux host controls for installed macOS guests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<u32>,
     /// Names the plugin's folder, its services and ports in the guest, and its line in a machine's file.
     pub id: String,
     pub name: String,
@@ -72,6 +77,16 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default, skip_serializing_if = "Guest::is_empty")]
     pub guest: Guest,
+}
+
+fn valid_mac_mode(value: &str) -> bool {
+    if matches!(value, "Guesthouse setting" | "Match monitor" | "Match desktop") {
+        return true;
+    }
+    let Some((w, h)) = value.split_once('x') else { return false };
+    w.parse::<u32>().is_ok_and(|width| (1024..=3840).contains(&width))
+        && h.parse::<u32>().is_ok_and(|height| (720..=2160).contains(&height))
+        && w.bytes().chain(h.bytes()).all(|c| c.is_ascii_digit())
 }
 
 impl Manifest {
@@ -153,6 +168,30 @@ impl Manifest {
         check_usb(&self.usb_devices)?;
         check_settings(&self.settings)?;
         self.check_target()?;
+        if let Some(version) = self.macos {
+            if version != MACOS_VERSION {
+                return Err(Failure(format!("This host supports macos = {MACOS_VERSION}.")));
+            }
+            if self.guest_system() != crate::GuestSystem::Macos {
+                return Err(Failure("A macOS plugin cannot require Windows components.".into()));
+            }
+            if self.run.is_none() && !self.controls_macos_display() {
+                return Err(Failure(
+                    "This host only supports macos_resolution for settings-only Mac plugins.".into(),
+                ));
+            }
+        }
+        if self.controls_macos_display() {
+            let valid = self.setting(MACOS_RESOLUTION).is_some_and(|row| {
+                row.scope == Scope::Machine
+                    && row.kind == SettingKind::Choice
+                    && row.default == SettingValue::Text("Guesthouse setting".into())
+                    && row.choices.iter().all(|value| valid_mac_mode(value))
+            });
+            if !valid || self.run.is_some() || !self.capabilities.is_empty() || self.settings.len() != 1 {
+                return Err(Failure("macos_resolution requires a single machine choice with a safe default and no program or capabilities.".into()));
+            }
+        }
         if let Some(version) = self.nvidia_gpu_pv {
             self.check_nvidia_controls(version)?;
         }
@@ -166,6 +205,13 @@ impl Manifest {
             windows.check(&tcp)?;
         }
         Ok(())
+    }
+
+    /// The earliest display ZIP predates explicit guest targets and host controls.
+    pub fn controls_macos_display(&self) -> bool {
+        self.guest_system() == crate::GuestSystem::Macos
+            && (self.macos.is_some() || self.id == "display-resolution")
+            && self.setting(MACOS_RESOLUTION).is_some()
     }
 
     fn check_nvidia_controls(&self, version: u32) -> Result<()> {

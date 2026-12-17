@@ -932,3 +932,43 @@ fn scheduling_permissions_are_independent_and_checked_before_touching_workers() 
 
 #[path = "media_tests.rs"]
 mod media_tests;
+
+#[test]
+fn macos_display_mode_belongs_to_one_approved_machine_and_one_boot() {
+    use crate::plugins::{disable, macos_resolution, set_setting};
+    let scratch = Scratch::new();
+    let context = context(&scratch);
+    let mut mac = Machine::new("mac", "Mac", "/disk", "/vars");
+    mac.kind = crate::machine::Kind::Plain;
+    mac.opencore = "/OpenCore".into();
+    mac.installing = false;
+    let saved = mac.screen.clone();
+    fs::create_dir_all(mac.folder(&context)).unwrap();
+    let manifest = include_str!("../../../../plugins/Apple/display-resolution/plugin.toml");
+    let plugin = "display-resolution";
+    let key = "macos_resolution";
+    agreed(&context, &mac, manifest, None, &scratch);
+    assert_eq!(macos_resolution(&context, &mac), None);
+    for size in ["1280x720", "1920x1080", "2560x1440", "3440x1440", "3840x2160"] {
+        set_setting(&context, &mac, plugin, key, size).unwrap();
+        assert_eq!(macos_resolution(&context, &mac).as_deref(), Some(size));
+    }
+    assert!(set_setting(&context, &mac, plugin, key, "1920x1080,id=bad").is_err());
+    let mut other = mac.clone();
+    other.id = "other".into();
+    assert_eq!(macos_resolution(&context, &other), None);
+    mac.installing = true;
+    assert_eq!(macos_resolution(&context, &mac), None);
+    mac.installing = false;
+    mac.kind = crate::machine::Kind::Windows;
+    assert_eq!(macos_resolution(&context, &mac), None);
+    mac.kind = crate::machine::Kind::Plain;
+    let folder = context.paths.your_plugins().join(plugin);
+    fs::write(folder.join("extra"), "").unwrap();
+    assert_eq!(macos_resolution(&context, &mac), None);
+    fs::remove_file(folder.join("extra")).unwrap();
+    assert_eq!(macos_resolution(&context, &mac).as_deref(), Some("3840x2160"));
+    disable(&context, &mac, plugin).unwrap();
+    assert_eq!(macos_resolution(&context, &mac), None);
+    assert_eq!(mac.screen, saved);
+}

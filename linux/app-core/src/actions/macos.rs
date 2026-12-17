@@ -107,6 +107,11 @@ pub fn start(task: &mut Task) -> Result<()> {
         return Err(Failure::new(NO_UDMABUF));
     }
     let mut plan = plan_for(task.context, &task.machine, Boot::Macos(boot));
+    // This boot only. Keep the machine file and the installer resolution unchanged.
+    if let Some(mode) = crate::plugins::macos_resolution(task.context, &task.machine) {
+        task.step(&format!("Starting macOS at {mode}"));
+        plan.screen = mode;
+    }
     plan.qemu = macos_part::file(&task.context.paths, MACOS_QEMU);
     // Its QEMU finds its own files beside itself.
     plan.qemu_files = None;

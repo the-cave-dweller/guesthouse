@@ -37,6 +37,9 @@ pub fn sentences(manifest: &Manifest) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if manifest.controls_macos_display() {
+        said.push("At each full start, Guesthouse can use your chosen screen size for this Mac without changing its saved resolution.".into());
+    }
     if manifest.nvidia_gpu_pv.is_some() {
         said.push("At the next full Windows start, Guesthouse can apply the NVIDIA GPU-PV settings you select for this machine. Native NVAPI can affect DLSS.".into());
     }

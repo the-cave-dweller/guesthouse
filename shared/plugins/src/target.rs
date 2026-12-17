@@ -37,6 +37,8 @@ impl Manifest {
             || self.capabilities.iter().any(|word| word == Capability::VirtualMedia.word())
         {
             Some(GuestSystem::Windows)
+        } else if self.macos.is_some() {
+            Some(GuestSystem::Macos)
         } else {
             None
         }
@@ -59,13 +61,17 @@ impl Manifest {
             return system;
         }
         match self.id.as_str() {
+            "display-resolution" | "mac-cores" | "macos-plasma" => GuestSystem::Macos,
             "app-fit"
             | "dynamic-storage"
             | "nvidia-api"
+            | "plasma-icons"
+            | "plasma-style"
             | "rtx-frame-generation"
             | "session-status"
             | "shared-cpu"
             | "spatial-game-depth"
+            | "virtual-usb"
             | "window-session"
             | "windows-menu"
             | "work-apps" => GuestSystem::Windows,

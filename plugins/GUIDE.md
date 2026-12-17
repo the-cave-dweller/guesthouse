@@ -1,10 +1,10 @@
 # Using Guesthouse plugins on Linux
 
-[Download the Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-1) · [Build from source](BUILD.md)
+[Download the Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-2) · [Build from source](BUILD.md)
 
-**Guesthouse 0.20.1 · Plugins preview 1** runs on Linux x86-64 with glibc 2.39 or later. The packages below add features to Windows VMs. You can use Guesthouse without installing any of them. For a quick first test, try Windows Session Status on a Linux host with Python 3.
+**Guesthouse 0.20.1 · Plugins preview 2** runs on Linux x86-64 with glibc 2.39 or later. The packages below add features to Windows and macOS VMs. You can use Guesthouse without installing any of them. For a quick first test, try Windows Session Status on a Linux host with Python 3.
 
-[Choose a ZIP](#choose-a-zip) · [Install a ZIP](#install-a-zip) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
+[Windows ZIPs](#choose-a-zip) · [macOS ZIPs](#macos-guests-on-linux) · [Install a ZIP](#install-a-zip) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
 ## Install the Linux preview
 
@@ -13,14 +13,14 @@ The separate upstream installer downloads upstream builds. This preview uses
 the same per-user installation and machine folders as Guesthouse. Close active
 VMs normally and back up important machine data before changing builds.
 
-Download `guesthouse-0.20.1-plugins.1-x86_64.tar.xz` and `SHA256SUMS` from **Assets** to an empty directory. Add the individual
+Download `guesthouse-0.20.1-plugins.2-x86_64.tar.xz` and `SHA256SUMS` from **Assets** to an empty directory. Add the individual
 ZIPs you want. Check that each downloaded file is listed and passes verification.
 Run the installer as your desktop user. Inspect the dry run before continuing.
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xf guesthouse-0.20.1-plugins.1-x86_64.tar.xz
-cd guesthouse-0.20.1-plugins.1-x86_64
+tar -xf guesthouse-0.20.1-plugins.2-x86_64.tar.xz
+cd guesthouse-0.20.1-plugins.2-x86_64
 sh ./install.sh --linux --dry-run --payload="$PWD"
 sh ./install.sh --linux --payload="$PWD"
 ```
@@ -32,7 +32,7 @@ are unsigned. Verify their origin before installing them in your VM.
 
 ## Choose a ZIP
 
-Download only the features you want. Install each ZIP as downloaded. Both PC Workspace builds share the same plugin ID, so pick one.
+For a **Windows guest**, download only the features you want. Install each ZIP as downloaded. Both PC Workspace builds share the same plugin ID, so pick one.
 
 | ZIP | Use it for | What to check first |
 |---|---|---|
@@ -48,9 +48,20 @@ Download only the features you want. Install each ZIP as downloaded. Both PC Wor
 
 See the [Windows catalog](Windows/) for each plugin's requirements. The **Actions** bundle is for developers. Its smaller Virtual USB ZIP needs a host already built with capture support. Use the ZIP in **Releases** with the Linux preview.
 
+## macOS guests on Linux
+
+Use an [installed macOS guest](../docs/macos.md) on a compatible Linux host. Guesthouse downloads the macOS support component separately. Select that machine, open **Plugins → Choose ZIP**, review access and enable either or both packages. These plugins work from Linux.
+
+| ZIP | How to use it | How to undo it |
+|---|---|---|
+| [`display-resolution.zip`](Apple/display-resolution/) | Select **Match monitor** for physical pixels, **Match desktop** for scaled dimensions, or a fixed size. Shut down the VM fully and start it again. | Select **Guesthouse setting** or turn the plugin off, then fully stop and start the VM. |
+| [`mac-cores.zip`](Apple/mac-cores/) | On a Linux host with Python 3, leave **Startup** and **Follow Linux** selected to yield CPU time during sustained contention. | Select **Startup** after manual placement, then choose **Normal** or disable the plugin. |
+
+On Plasma, a 4K screen at 150% gives 2560 × 1440 with **Match desktop**. Other desktops may report a single size for both automatic modes. A guest restart alone keeps the current virtual display. CPU sharing can improve host responsiveness under load. A compute-heavy guest may take longer to finish.
+
 ### Separate project download
 
-`spatial-game-depth.zip` is an optional companion for the independent SpatialHub project. It connects fullscreen games and video to SpatialHub profiles. Skip it if you do not use that project. Guesthouse and all nine ZIPs above work independently of it. The companion includes its own README and Python source.
+`spatial-game-depth.zip` is an optional companion for the independent SpatialHub project. It connects fullscreen games and video to SpatialHub profiles. Skip it if you do not use that project. Guesthouse and all eleven ZIPs above work independently of it. The companion includes its own README and Python source.
 
 ## Find a plugin for your machine
 
@@ -219,6 +230,8 @@ To go back to manual allocation, turn the switch off, shut down Windows and star
 
 For a plugin that will not start, check its status and log. The [terminal guide](../docs/headless.md#plugins)
 explains how to distinguish missing approval from a host compatibility issue.
+
+**Restore Original Settings** resets the selected machine’s options and the plugin’s shared preferences. It preserves approval, personal files and recovery data. Changes inside a guest can take effect when the companion reconnects. To restart a companion while keeping your options, turn the plugin off and on.
 
 Before removal, unlink shared folders, restore appearance and pins, and return USB devices as applicable. The switch affects only the selected machine. **Remove** asks for confirmation and removes the user copy from all machines. Guesthouse removes managed Windows components when the agent becomes reachable or on the next start. Firewall changes take effect at startup. External installers may require their own uninstallers. Bundled plugins can be turned off.
 

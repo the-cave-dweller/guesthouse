@@ -1,29 +1,30 @@
 # Building the Guesthouse plugin fork
 
-[Installation and usage](GUIDE.md) · [Plugin API](../docs/plugins.md) · [Release downloads](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-1)
+[Installation and usage](GUIDE.md) · [Plugin API](../docs/plugins.md) · [Release downloads](https://github.com/the-cave-dweller/guesthouse/releases/tag/plugins-preview-0.20.1-2)
 
-These instructions target the **Linux x86-64 host** and **Windows guests** in Plugins preview 1. Pick the smallest build that fits your goal.
+These instructions target the **Linux x86-64 host** with **Windows and macOS guests** in Plugins preview 2. Pick the smallest build that fits your goal.
 
 | Goal | What to build |
 |---|---|
 | Run the preview on your PC | Use the Linux archive and individual ZIPs from Releases. No compiler is needed. |
 | Test the plugin API or change the UI | Build the Linux host from the checkout. |
 | Package the nine Windows plugin ZIPs | Run the plugin packer in a Git checkout. This step needs no VM, GPU or QEMU build. |
+| Package both macOS guest ZIPs | Use Git, Bash and Python 3.11 or newer on Linux. No VM or compiler is needed. |
 | Distribute a Linux build with optional camera and microphone sharing | Build the base payload, pair the second QEMU and then package the release. |
 
 ## Get the matching source
 
-Use Bash on Linux and a fresh directory. Use the current main branch for the maintained plugin catalog. The ZIP and release packers read committed files. Commit your own changes locally before packaging.
+Use Bash on Linux and a fresh directory. Use the release tag to reproduce the download or use the main branch for the current catalog. The ZIP and release packers read committed files. Commit your own changes locally before packaging.
 
 ```sh
-git clone --branch main --single-branch \
+git clone --branch plugins-preview-0.20.1-2 --single-branch \
   https://github.com/the-cave-dweller/guesthouse.git
 cd guesthouse
 git rev-parse HEAD
 git status --short
 ```
 
-The original preview program was built at `44f64d6bd2bf1d2f352fb7716eaef77fdee725d0`. The release also includes `guesthouse-0.20.1-plugins.1-source.tar.xz` with Rust crates, the base QEMU tree, the optional patches and virglrenderer. See `PLUGIN-PREVIEW-BUILD.md` in that archive for the preview's build flags. The separate `guesthouse-0.20.1-bundled-source.tar` contains library and firmware sources. Use a Git checkout for the commands below.
+The release also includes `guesthouse-0.20.1-plugins.2-source.tar.xz` with Rust crates, the base QEMU tree, the optional patches and virglrenderer. See `PLUGIN-PREVIEW-BUILD.md` in that archive for the preview's build flags. The separate `guesthouse-0.20.1-bundled-source.tar` contains library and firmware sources. Use a Git checkout for the commands below.
 
 ## Prepare the Linux build environment
 
@@ -72,6 +73,18 @@ bash plugins/Windows/pack-all.sh "$out/windows"
 
 The same job runs under [Windows plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/actions/workflows/windows-plugins.yml). Extract the outer artifact once. Install the individual ZIPs in Guesthouse. Choose one PC Workspace variant. The generated `virtual-usb.zip` contains only the plugin and works with a host that already has the capture models. The paired release ZIP also contains the optional QEMU binary.
 
+## Package plugins for macOS guests
+
+From the Git checkout, run the companion tests and build the two ZIPs from the same commit.
+
+```sh
+out=$(mktemp -d /var/tmp/guesthouse-macos.XXXXXXXX)
+bash plugins/Apple/pack-all.sh "$out/mac"
+(cd "$out/mac" && sha256sum -c SHA256SUMS && cat COMMIT)
+```
+
+The [macOS guest plugin ZIPs workflow](https://github.com/the-cave-dweller/guesthouse/actions/workflows/macos-plugins.yml) produces the same two packages. Both require the Linux host with `host_controls.macos` at version 1. A real Mac guest also needs the [macOS support component](../docs/macos.md). Packaging and unit tests work without it.
+
 ## Build the Linux payload
 
 This section uses the repository's build images. Install Podman or Docker and use a fresh output path without spaces. The first build downloads toolchains, sources and Windows dependencies. Set `BUILD_JOBS` to limit parallel work. Keep the checkout clean throughout.
@@ -80,7 +93,7 @@ For the full Windows display driver, use a trusted build from the [Windows displ
 
 ```sh
 build=$(mktemp -d /var/tmp/guesthouse-build.XXXXXXXX)
-driver=$(realpath ../guesthouse-0.20.1-plugins.1-x86_64/display-driver)
+driver=$(realpath ../guesthouse-0.20.1-plugins.2-x86_64/display-driver)
 export BUILD_JOBS=4
 sh packaging/build-release.sh --out "$build/base" --display-driver "$driver" check-driver
 GUESTHOUSE_USB_CAPTURE=0 sh packaging/build-in-images.sh \

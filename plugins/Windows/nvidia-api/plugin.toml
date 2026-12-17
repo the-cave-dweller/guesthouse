@@ -1,8 +1,9 @@
 api = 1
+target = "windows"
 nvidia_gpu_pv = 2
 id = "nvidia-api"
 name = "Native NVIDIA API for Windows"
-version = "0.4.0"
+version = "0.4.1"
 description = "Choose a shared GPU, show its model, report its board IDs or use native NVAPI. The adapter stays virtual. Native NVAPI can affect DLSS."
 capabilities = []
 
