@@ -113,6 +113,22 @@ def shell_visual(encoded):
     return bytes(image.constBits())
 
 
+def folder_visual(marker):
+    """Use the per-machine image published with the active Plasma palette."""
+    size = 4 * 144 * 144
+    try:
+        fd = os.open(marker.with_suffix(".drag") / "folder", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return b""
+            data = stream.read(size + 1)
+    except OSError:
+        return b""
+    if len(data) != size or max(data[3::4]) < 96:
+        return b""
+    return data
+
+
 def preview(path):
     try:
         data = thumbnail(path)
@@ -171,27 +187,37 @@ def main(window):
     if not root.is_absolute() or root.resolve(strict=True) != root:
         return
     reply = selection(root, marker.stem, window)
+    palette = marker.with_suffix(".places").is_file()
     visual = b""
     folder = isinstance(reply, dict) and reply.get("folder") is True
     if isinstance(reply, dict):
-        try:
-            visual = shell_visual(reply.get("visual"))
-        except (ImportError, RuntimeError, ValueError):
-            pass
+        if not (folder and palette):
+            try:
+                visual = shell_visual(reply.get("visual"))
+            except (ImportError, RuntimeError, ValueError):
+                pass
         reply = reply.get("paths")
     try:
         paths = resolve(plan, reply)
     except OSError:
         paths = []
-    if (folder or paths) and marker.with_suffix(".places").is_file():
-        try:
-            visual = themed_visual(paths[0] if paths else None, folder) or visual
-        except (ImportError, RuntimeError, ValueError, OSError):
-            pass
+    if palette and (folder or paths):
+        path = paths[0] if paths else None
+        if folder or (path is not None and path.is_dir()):
+            # A failed theme read must not bring back the native yellow folder.
+            visual = folder_visual(marker)
+            folder = True
+        if not folder or not visual:
+            try:
+                visual = themed_visual(path, folder) or visual
+            except (ImportError, RuntimeError, ValueError, OSError):
+                pass
     if not paths and not visual:
         return
     sys.stdout.buffer.write(json.dumps([str(p) for p in paths]).encode() + b"\n")
     sys.stdout.buffer.flush()
+    if folder and not visual:
+        return
     try:
         sys.stdout.buffer.write(visual or preview(paths[0]))
     except (OSError, ValueError, RuntimeError, ImportError):

@@ -59,7 +59,7 @@ class Drag(unittest.TestCase):
             marker = Path(td) / "guest.cursor"
             marker.with_suffix(".folders.json").write_text(drag.json.dumps(dict(root=td, personal=True)))
             for enabled, available, expected in [(False, b"plasma", b"win"),
-                                                 (True, b"plasma", b"plasma"), (True, b"", b"win")]:
+                                                 (True, b"plasma", b"plasma"), (True, b"", None)]:
                 if enabled:
                     marker.with_suffix(".places").touch()
                 with patch.dict(drag.os.environ, GUESTHOUSE_APP_CURSOR_FILE=str(marker)), \
@@ -68,8 +68,21 @@ class Drag(unittest.TestCase):
                         patch.object(drag, "themed_visual", return_value=available) as themed, \
                         patch.object(drag.sys, "stdout", MagicMock(buffer=BytesIO())):
                     drag.main("1234")
-                    self.assertEqual(drag.sys.stdout.buffer.getvalue(), b"[]\n" + expected)
+                    self.assertEqual(drag.sys.stdout.buffer.getvalue(), b"[]\n" + expected if expected else b"")
                     self.assertEqual(themed.called, enabled)
+
+    def test_cached_folder_is_per_machine_and_rejects_truncation(self):
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / "guest.cursor"
+            cache = marker.with_suffix(".drag") / "folder"
+            cache.parent.mkdir()
+            pixels = bytes((20, 150, 210, 255)) * (144 * 144)
+            cache.write_bytes(pixels)
+            self.assertEqual(drag.folder_visual(marker), pixels)
+            self.assertFalse(drag.folder_visual(Path(td) / "other.cursor"))
+            for invalid in (pixels[:-1], bytes(len(pixels)), pixels + b"x"):
+                cache.write_bytes(invalid)
+                self.assertFalse(drag.folder_visual(marker))
 
     def test_home_visual_is_not_a_path_and_never_uses_the_host_icon(self):
         from io import BytesIO

@@ -74,7 +74,7 @@ def render(folder, *, configured=False):
              "pdf":"application-pdf", "binary":"application-x-sharedlib", "movie":"video-x-generic"}
     for key, name in names.items():
         icon = QIcon.fromTheme(name)
-        if icon.isNull():
+        if icon.isNull() and key != "folder":
             icon = QIcon.fromTheme("text-x-generic")
         if icon.isNull():
             publish(folder / key, b"")

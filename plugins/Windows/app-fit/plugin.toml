@@ -2,7 +2,7 @@ api = 1
 id = "app-fit"
 name = "Windows to Plasma Translation Layer"
 description = "Wayland windows, color, cursor, Plasma app choices and shared folders. Uses the signed-in Windows account. Requires App Windows."
-version = "0.1.104"
+version = "0.1.105"
 run = "bin/host"
 capabilities = ["events"]
 

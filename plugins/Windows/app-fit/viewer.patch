@@ -6352,10 +6352,10 @@ index a4c190da..4f8a8931 100644
  }
 diff --git a/linux/screen/src/app_windows/drag_preview.rs b/linux/screen/src/app_windows/drag_preview.rs
 new file mode 100644
-index 00000000..b784fff0
+index 00000000..66df2dd1
 --- /dev/null
 +++ b/linux/screen/src/app_windows/drag_preview.rs
-@@ -0,0 +1,1024 @@
+@@ -0,0 +1,1093 @@
 +//! Input-transparent file previews and compositor-owned drag images.
 +use super::folder_icons::{FOLDER, Theme, folder_role};
 +use super::hub::AppWindowsHub;
@@ -6391,6 +6391,16 @@ index 00000000..b784fff0
 +}
 +
 +impl AppWindowsHub {
++    // Pixels and window metadata arrive independently. Do not latch a
++    // frame containing the native sprite before its empty destination is
++    // reported or while the shell replaces the drag HWND.
++    pub(super) fn hold_drag_source(&self, sid: u32) -> bool {
++        self.buttons_down.contains("left") && self.data.press.serial_for(sid).is_some_and(|serial| {
++            self.preview.as_ref().is_some_and(|p| p.sid == sid && p.serial == serial)
++                || self.shell_image.as_ref().is_some_and(|p| p.preparing(serial, Instant::now()))
++        })
++    }
++
 +    pub(super) fn update_drag_preview(&mut self) {
 +        let Some(sid) = self.seat.pointer_surface_id else {
 +            self.preview = None;
@@ -6421,6 +6431,18 @@ index 00000000..b784fff0
 +            .find(|c| c.popup && c.cls.eq_ignore_ascii_case("SysDragImage") && c.parent == view.cell_id);
 +        let explorer = view.cell.cls == "CabinetWClass" && view.cell.exe.eq_ignore_ascii_case("explorer.exe");
 +        let local = local_preview(&view.cell, sprite, self.preview.is_some());
++        if let Some(image) = self.shell_image.as_mut().filter(|i| i.serial == serial) {
++            if sprite.is_some() {
++                // Explicit ownership always wins, including a native
++                // sprite on an older helper.
++                image.start = None;
++                image.moved = None;
++            } else if explorer && self.files.is_some() && view.folders.is_some()
++                && image.begin_motion(self.seat.pointer_x, self.seat.pointer_y, Instant::now())
++            {
++                view.own.discard_pending_crop();
++            }
++        }
 +        if !explorer && !local {
 +            self.preview = None;
 +            if view.uses_fit()
@@ -6590,6 +6612,8 @@ index 00000000..b784fff0
 +// its exported paths have a different lifetime from the icon on screen.
 +pub(super) struct ShellImage {
 +    serial: u32,
++    start: Option<super::caption::Press>,
++    moved: Option<Instant>,
 +    role: Option<u8>,
 +    tree: bool,
 +    pending: Option<PendingIcon>,
@@ -6597,6 +6621,20 @@ index 00000000..b784fff0
 +}
 +
 +impl ShellImage {
++    fn begin_motion(&mut self, x: f64, y: f64, now: Instant) -> bool {
++        if !self.start.is_some_and(|p| p.dragged(x, y)) {
++            return false;
++        }
++        self.start = None;
++        self.moved = Some(now);
++        true
++    }
++    fn preparing(&self, serial: u32, now: Instant) -> bool {
++        // A click, cancelled gesture or legacy helper cannot keep the
++        // source frozen while waiting for an absent drag window.
++        self.serial == serial
++            && self.moved.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(150))
++    }
 +    fn navigation_press(&self, serial: u32) -> bool {
 +        self.serial == serial && self.tree
 +    }
@@ -6636,7 +6674,12 @@ index 00000000..b784fff0
 +                ))
 +            });
 +            if let Some((role, icon, tree)) = theme.press_icon(layers, px, py, item) {
-+                return Some(ShellImage { serial, role: Some(role), tree, pending: None, icon: Some(icon) });
++                let start = folder_role(role).then_some(super::caption::Press {
++                    sid, serial, x: self.seat.pointer_x, y: self.seat.pointer_y, replay: false,
++                });
++                return Some(ShellImage {
++                    serial, start, moved: None, role: Some(role), tree, pending: None, icon: Some(icon),
++                });
 +            }
 +        }
 +        let tree = row.is_some_and(|(_, tree)| tree);
@@ -6659,7 +6702,7 @@ index 00000000..b784fff0
 +        // navigation gesture leaves the unrelated main selection intact.
 +        let role = (tree && v.cell.cls == "CabinetWClass" && v.folders.is_some()).then_some(FOLDER);
 +        let icon = role.and_then(|r| v.folders.as_ref()?.drag_icon(r));
-+        Some(ShellImage { serial, role, tree, pending, icon })
++        Some(ShellImage { serial, start: None, moved: None, role, tree, pending, icon })
 +    }
 +
 +    pub(super) fn can_query_selection(&self, serial: u32) -> bool {
@@ -7312,7 +7355,9 @@ index 00000000..b784fff0
 +
 +    #[test]
 +    fn a_side_tree_press_excludes_an_unrelated_recent_selection_only_for_that_grab() {
-+        let mut press = ShellImage { serial: 80, role: None, tree: true, pending: None, icon: None };
++        let mut press = ShellImage {
++            serial: 80, start: None, moved: None, role: None, tree: true, pending: None, icon: None,
++        };
 +        assert!(press.navigation_press(80));
 +        assert!(!press.navigation_press(81));
 +        press.tree = false;
@@ -7320,10 +7365,34 @@ index 00000000..b784fff0
 +    }
 +
 +    #[test]
++    fn only_a_moving_folder_bridges_the_gap_before_the_shell_reports_a_sprite() {
++        let now = Instant::now();
++        let mut image = ShellImage {
++            serial: 7,
++            start: Some(super::super::caption::Press { sid: 4, serial: 7, x: 300., y: 65., replay: false }),
++            moved: None,
++            role: Some(FOLDER),
++            tree: false,
++            pending: None,
++            icon: None,
++        };
++        assert!(!image.begin_motion(302., 66., now));
++        assert!(!image.preparing(7, now));
++        assert!(image.begin_motion(312., 66., now));
++        assert!(image.preparing(7, now));
++        assert!(!image.preparing(8, now));
++        let later = now + Duration::from_millis(200);
++        assert!(!image.begin_motion(350., 67., later));
++        assert!(!image.preparing(7, later));
++    }
++
++    #[test]
 +    fn ole_keeps_folder_identity_and_uses_the_current_accent() {
 +        let theme = Theme::test_folder([210, 140, 32, 255]);
 +        let press = ShellImage {
 +            serial: 1,
++            start: None,
++            moved: None,
 +            role: Some(FOLDER),
 +            tree: true,
 +            pending: None,
@@ -8123,10 +8192,10 @@ index 00000000..c6397945
 +}
 diff --git a/linux/screen/src/app_windows/folder_icons.rs b/linux/screen/src/app_windows/folder_icons.rs
 new file mode 100644
-index 00000000..f6329d46
+index 00000000..7db13011
 --- /dev/null
 +++ b/linux/screen/src/app_windows/folder_icons.rs
-@@ -0,0 +1,1855 @@
+@@ -0,0 +1,1908 @@
 +//! Local shell icon substitution in guest pixels, shared with the drag surface.
 +//! A failed lookup or an ambiguous shape leaves every byte intact.
 +use std::collections::HashMap;
@@ -8701,12 +8770,20 @@ index 00000000..f6329d46
 +        let pocket = folder_tile(p, w, l, t, width, h);
 +        if (!pocket || width <= 56)
 +            && (30..=MAX_HOME_SIDE * HOME_WIDTH / HOME_SIDE).contains(&width)
-+            && width * 67 <= h * 100
++            && width * 62 <= h * 100
 +            && h * 100 <= width * 88
 +        {
 +            let extent = (width * HOME_SIDE + HOME_WIDTH / 2) / HOME_WIDTH;
-+            if cx >= extent / 2 && cy >= extent / 2 && t > extent / 8 {
-+                let (x, y) = (cx - extent / 2, t - (extent * 6 + 24) / 48);
++            // The tab can fall below the segmentation threshold while
++            // the pocket is still bright. In that case anchor the square
++            // to its bottom edge. place() still verifies the tab itself.
++            let top = if h * 100 < width * 67 {
++                (b + 1).checked_sub((extent * 39 + 24) / 48)
++            } else {
++                t.checked_sub((extent * 6 + 24) / 48)
++            };
++            if cx >= extent / 2 && let Some(y) = top {
++                let x = cx - extent / 2;
 +                if let Some(role) = place(p, w, x, y, extent) {
 +                    seeds.truncate(checkpoint);
 +                    out.push(Hit { role, x, y, size: extent, bg: p[y * w + x], keep: vec![] });
@@ -8924,21 +9001,37 @@ index 00000000..f6329d46
 +    }
 +    let mut sum = [0usize; 3];
 +    let mut n = 0;
++    // The emblem is the local paper white. HDR preview conversion can
++    // move even its solid strokes below a fixed SDR white threshold.
++    let rows = 14 * side / 48..38 * side / 48;
++    let cols = 4 * side / 48..44 * side / 48;
++    let low = |c: Pixel| c[0].min(c[1]).min(c[2]);
++    let peak = rows.clone().flat_map(|j| cols.clone().map(move |i| low(at(i, j))))
++        .max()?.clamp(190, 250) as usize;
 +    let mut white = 0;
 +    let mut yellow = 0;
-+    for j in (14 * side / 48)..(38 * side / 48) {
-+        for i in (4 * side / 48)..(44 * side / 48) {
++    for j in rows {
++        for i in cols.clone() {
 +            let c = at(i, j);
 +            for k in 0..3 {
 +                sum[k] += c[k] as usize;
 +            }
 +            n += 1;
-+            white += usize::from(c[..3].iter().all(|&v| v > 195));
++            white += usize::from(usize::from(low(c)) * 250 > 195 * peak);
 +            yellow += usize::from(gold(c));
 +        }
 +    }
-+    let light = |i, j| px(i, j)[..3].iter().all(|&v| v > 170);
-+    let [b, g, r] = sum.map(|c| c / n);
++    // At fractional DPI the centre of a thin stroke can straddle
++    // samples. Search only the immediate footprint of that landmark.
++    let light = |i, j| {
++        let radius = side.div_ceil(96);
++        let (cx, cy) = (sample(i), sample(j));
++        (cy - radius..=cy + radius).any(|y| {
++            (cx - radius..=cx + radius)
++                .any(|x| usize::from(low(at(x, y))) * 250 > 170 * peak)
++        })
++    };
++    let [b, g, r] = sum.map(|c| c * 250 / (n * peak));
 +    let whites = 100 * white / n;
 +    if yellow == n
 +        && gold(px(9, 8))
@@ -9697,6 +9790,35 @@ index 00000000..f6329d46
 +            Some(pixels)
 +        });
 +        (layers, total, calls)
++    }
++
++    #[test]
++    fn a_dim_home_tile_keeps_its_drag_role_when_the_tab_and_arrow_straddle_samples() {
++        let theme = Theme(std::sync::Arc::new(atlas()));
++        let mut src = vec![[27, 27, 27, 255]; 96 * 96];
++        // Only the pocket crosses the segmentation threshold. The arrow
++        // has a narrow stem offset from the rounded centre at this DPI.
++        for j in 0..49 {
++            for i in 0..62 {
++                if j < 8 && i > 22 {
++                    continue;
++                }
++                src[(j + 22) * 96 + i + 17] = if j < 8 {
++                    [70, 90, 8, 255]
++                } else if (28..32).contains(&i) && (14..35).contains(&j) {
++                    [189, 189, 189, 255]
++                } else {
++                    [100, 144, 24, 255]
++                };
++            }
++        }
++        let bytes = src.as_flattened();
++        let (role, icon) = theme.crop_folder(bytes, 96, false).unwrap();
++        assert_eq!(role, DOWNLOADS);
++        assert_eq!(icon.data(), theme.drag_icon(DOWNLOADS).unwrap().data());
++        // A green rectangular file badge without the raised tab must fail.
++        src[22 * 96..30 * 96].fill([27, 27, 27, 255]);
++        assert!(theme.crop_folder(src.as_flattened(), 96, false).is_none());
 +    }
 +
 +    #[test]
@@ -10768,7 +10890,7 @@ index 00000000..fa49dfc4
 +    assert!(d.direct(7));
 +}
 diff --git a/linux/screen/src/app_windows/hub.rs b/linux/screen/src/app_windows/hub.rs
-index f2e3a555..2dc0d19e 100644
+index f2e3a555..473165a8 100644
 --- a/linux/screen/src/app_windows/hub.rs
 +++ b/linux/screen/src/app_windows/hub.rs
 @@ -6,7 +6,7 @@ use super::dispatch::apply_hover_cursor;
@@ -10972,7 +11094,7 @@ index f2e3a555..2dc0d19e 100644
  
          let _ = loop_handle.insert_source(sigs, |_, _, h: &mut Self| h.running = false);
          let _ = loop_handle.insert_source(release_src, |_, _, h: &mut Self| {
-@@ -276,15 +355,189 @@ impl AppWindowsHub {
+@@ -276,15 +355,190 @@ impl AppWindowsHub {
                  h.data.set_clipboard_text(mgr, h.seat.last_input_serial, text, &qh);
              }
          });
@@ -11009,7 +11131,8 @@ index f2e3a555..2dc0d19e 100644
 +                if h.reader.reported.insert((band.status, band.hdr)) {
 +                    h.log(&format!("app windows: composition {} (HDR source={})", band.status, band.hdr));
 +                }
-+                if let Some(view) = h.views.get_mut(&sid)
++                if !h.hold_drag_source(sid)
++                    && let Some(view) = h.views.get_mut(&sid)
 +                    && !h.popup_crops.holds(&view.cell_id)
 +                    && (!(band.editor() || band.has_icons()) || view.live.accepts_editor(band.sampled))
 +                    && (view.live.accepts_read(band.sampled, band.key.resize_material(), Instant::now())
@@ -11170,7 +11293,7 @@ index f2e3a555..2dc0d19e 100644
              }
          });
  
-@@ -294,7 +547,19 @@ impl AppWindowsHub {
+@@ -294,7 +548,19 @@ impl AppWindowsHub {
              |_, _, h: &mut Self| {
                  h.poll_helper();
                  h.tick_views();
@@ -11191,7 +11314,7 @@ index f2e3a555..2dc0d19e 100644
              },
          );
  
-@@ -309,12 +574,23 @@ impl AppWindowsHub {
+@@ -309,12 +575,23 @@ impl AppWindowsHub {
          hub.log("app windows: pure-Wayland viewer started");
  
          while hub.running {
@@ -11217,7 +11340,7 @@ index f2e3a555..2dc0d19e 100644
              event_loop.dispatch(timeout, &mut hub).map_err(|e| e.to_string())?;
              // A held key pressed again. Super held back as a tap isn't down in the guest.
              if let Some(key) = hub.seat.repeat.due(Instant::now())
-@@ -322,8 +598,16 @@ impl AppWindowsHub {
+@@ -322,8 +599,16 @@ impl AppWindowsHub {
              {
                  hub.send_guest_key(key, true);
              }
@@ -11234,7 +11357,7 @@ index f2e3a555..2dc0d19e 100644
              let _ = hub.conn.flush();
          }
  
-@@ -333,6 +617,9 @@ impl AppWindowsHub {
+@@ -333,6 +618,9 @@ impl AppWindowsHub {
              f.stop();
          }
          hub.log(&format!("app windows: stopped (sent={}) {}", hub.frames_sent, hub.bench.summary()));
@@ -11244,7 +11367,7 @@ index f2e3a555..2dc0d19e 100644
          Ok(())
      }
  
-@@ -341,7 +628,15 @@ impl AppWindowsHub {
+@@ -341,7 +629,15 @@ impl AppWindowsHub {
      }
  
      pub fn send_request(&mut self, req: Request) {
@@ -11261,7 +11384,7 @@ index f2e3a555..2dc0d19e 100644
      }
  
      fn ensure_connections(&mut self) {
-@@ -352,6 +647,7 @@ impl AppWindowsHub {
+@@ -352,6 +648,7 @@ impl AppWindowsHub {
              return;
          }
          if self.guest_input.as_ref().is_some_and(|g| !g.alive()) {
@@ -11269,7 +11392,7 @@ index f2e3a555..2dc0d19e 100644
              self.guest_input = None;
              self.guest_tablet_primed = false;
          }
-@@ -425,34 +721,528 @@ impl AppWindowsHub {
+@@ -425,34 +722,529 @@ impl AppWindowsHub {
          }
      }
  
@@ -11377,7 +11500,8 @@ index f2e3a555..2dc0d19e 100644
 +            .views
 +            .values()
 +            .filter(|v| {
-+                v.configured && !v.is_suspended() && !v.covered() && !self.popup_crops.holds(&v.cell_id)
++                v.configured && !v.is_suspended() && !v.covered()
++                    && !self.popup_crops.holds(&v.cell_id) && !self.hold_drag_source(v.surface_id)
 +            })
 +            .filter_map(|v| {
 +                let key = super::title::Key::from(v, self.coverage)?;
@@ -11767,16 +11891,16 @@ index f2e3a555..2dc0d19e 100644
 +                        }
 +                    }
 +                }
-             }
-         }
--        self.follow_screen();
++            }
++        }
 +        // A screen update can precede the cells it moved. Wait until all
 +        // cells have been applied before presenting a single matching crop.
 +        if screen_changed && super::surface_fit::enabled() {
 +            for id in self.views.keys().copied().collect::<Vec<_>>() {
 +                self.redraw_view(id);
-+            }
-+        }
+             }
+         }
+-        self.follow_screen();
 +    }
 +
 +    fn apply_changes(&mut self, changes: &[guesthouse_app_core::app_windows::Change]) -> bool {
@@ -11804,7 +11928,7 @@ index f2e3a555..2dc0d19e 100644
                  let ids: Vec<u32> = self.views.keys().copied().collect();
                  for sid in ids {
                      self.close_surface(sid);
-@@ -482,6 +1272,9 @@ impl AppWindowsHub {
+@@ -482,6 +1274,9 @@ impl AppWindowsHub {
                  {
                      view.cell = secure_cell(size);
                  }
@@ -11814,7 +11938,7 @@ index f2e3a555..2dc0d19e 100644
                  let sids: Vec<u32> = self.views.keys().copied().collect();
                  for sid in sids {
                      self.redraw_view(sid);
-@@ -515,9 +1308,21 @@ impl AppWindowsHub {
+@@ -515,9 +1310,21 @@ impl AppWindowsHub {
          let view = if cell.popup {
              let Some(parent_sid) = self.by_cell.get(&cell.parent).copied() else { return };
              let Some(parent) = self.views.get(&parent_sid) else { return };
@@ -11836,7 +11960,7 @@ index f2e3a555..2dc0d19e 100644
                  &globals,
                  &wm,
                  self.shm.as_ref(),
-@@ -530,9 +1335,21 @@ impl AppWindowsHub {
+@@ -530,9 +1337,21 @@ impl AppWindowsHub {
              let default_scale = self
                  .last_preferred_scale
                  .unwrap_or_else(|| f64::from(self.outputs.values().map(|o| o.scale).max().unwrap_or(1)));
@@ -11858,7 +11982,7 @@ index f2e3a555..2dc0d19e 100644
                  false,
                  None,
                  None,
-@@ -542,13 +1359,23 @@ impl AppWindowsHub {
+@@ -542,13 +1361,23 @@ impl AppWindowsHub {
                  self.single_pixel.as_ref(),
                  self.frac_scale_mgr.as_ref(),
                  self.decoration_mgr.as_ref(),
@@ -11883,7 +12007,7 @@ index f2e3a555..2dc0d19e 100644
          if let (Some(mgr), Some(rs)) = (&self.syncobj_mgr, &self.ring_sync) {
              view.own.import_sync_timelines(mgr, rs, &qh);
          }
-@@ -557,15 +1384,143 @@ impl AppWindowsHub {
+@@ -557,15 +1386,143 @@ impl AppWindowsHub {
          }
          self.by_cell.insert(cell.id.clone(), sid);
          self.views.insert(sid, view);
@@ -12027,7 +12151,7 @@ index f2e3a555..2dc0d19e 100644
              if what.title
                  && let ViewRole::Toplevel { toplevel, .. } = &view.role
              {
-@@ -573,6 +1528,7 @@ impl AppWindowsHub {
+@@ -573,6 +1530,7 @@ impl AppWindowsHub {
              }
              if what.other
                  && let ViewRole::Toplevel { toplevel, app_id, .. } = &mut view.role
@@ -12035,7 +12159,7 @@ index f2e3a555..2dc0d19e 100644
                  && let Some(aid) = identity::app_id_for(&cell)
                  && app_id.as_deref() != Some(aid.as_str())
              {
-@@ -581,8 +1537,12 @@ impl AppWindowsHub {
+@@ -581,8 +1539,12 @@ impl AppWindowsHub {
                  new_app_id = Some(aid);
              }
              if what.maximized
@@ -12048,7 +12172,7 @@ index f2e3a555..2dc0d19e 100644
                  if *maximized {
                      toplevel.unset_maximized();
                  } else {
-@@ -607,17 +1567,38 @@ impl AppWindowsHub {
+@@ -607,17 +1569,38 @@ impl AppWindowsHub {
          }
          if let Some(aid) = new_app_id {
              self.published.set(sid, aid);
@@ -12089,7 +12213,7 @@ index f2e3a555..2dc0d19e 100644
          }
      }
  
-@@ -653,6 +1634,9 @@ impl AppWindowsHub {
+@@ -653,6 +1636,9 @@ impl AppWindowsHub {
      }
  
      fn sync_secure_desktop(&mut self, desktop: Desktop) {
@@ -12099,7 +12223,7 @@ index f2e3a555..2dc0d19e 100644
          if desktop == Desktop::Normal {
              if let Some(sid) = self.secure_surface.take() {
                  let came_from = self.views.remove(&sid).and_then(|v| match v.role {
-@@ -687,6 +1671,7 @@ impl AppWindowsHub {
+@@ -687,6 +1673,7 @@ impl AppWindowsHub {
          let view = AppView::open_toplevel(
              secure_cell(self.screen_size),
              None,
@@ -12107,7 +12231,7 @@ index f2e3a555..2dc0d19e 100644
              true,
              Some(desktop),
              came_from,
-@@ -704,8 +1689,96 @@ impl AppWindowsHub {
+@@ -704,8 +1691,96 @@ impl AppWindowsHub {
          self.views.insert(sid, view);
      }
  
@@ -12204,7 +12328,7 @@ index f2e3a555..2dc0d19e 100644
              self.by_cell.remove(&view.cell_id);
              self.published.remove(sid);
              if self.focused_surface == Some(sid) {
-@@ -717,6 +1790,25 @@ impl AppWindowsHub {
+@@ -717,6 +1792,25 @@ impl AppWindowsHub {
          }
      }
  
@@ -12230,7 +12354,7 @@ index f2e3a555..2dc0d19e 100644
      fn pump_frames(&mut self) {
          if let Some(sock) = self.gpu_socket.as_mut() {
              sock.keep_up();
-@@ -762,8 +1854,49 @@ impl AppWindowsHub {
+@@ -762,8 +1856,49 @@ impl AppWindowsHub {
  
          if let Some(upd) = self.gpu_socket.as_mut().and_then(FrameSource::take_cursor_update) {
              match upd {
@@ -12282,7 +12406,7 @@ index f2e3a555..2dc0d19e 100644
              }
              if let Some(sid) = self.seat.pointer_surface_id {
                  let (x, y) = (self.seat.pointer_x, self.seat.pointer_y);
-@@ -773,11 +1906,49 @@ impl AppWindowsHub {
+@@ -773,11 +1908,49 @@ impl AppWindowsHub {
          }
  
          let t0 = Instant::now();
@@ -12334,7 +12458,7 @@ index f2e3a555..2dc0d19e 100644
              let sids: Vec<u32> = self.views.keys().copied().collect();
              for sid in sids {
                  self.redraw_view(sid);
-@@ -788,7 +1959,12 @@ impl AppWindowsHub {
+@@ -788,7 +1961,15 @@ impl AppWindowsHub {
      }
  
      pub(super) fn redraw_view(&mut self, sid: u32) {
@@ -12343,12 +12467,15 @@ index f2e3a555..2dc0d19e 100644
 +    }
 +
 +    fn draw_frame(&mut self, sid: u32, paired: Option<&HeldFrame>) {
++        if self.hold_drag_source(sid) {
++            return;
++        }
 +        let (Some(frame), Some(comp)) = (paired.or(self.latest_frame.as_ref()), self.compositor.clone())
 +        else {
              return;
          };
          let sdr_nits = self.gpu_socket.as_ref().and_then(FrameSource::sdr_white_nits);
-@@ -797,8 +1973,151 @@ impl AppWindowsHub {
+@@ -797,8 +1978,151 @@ impl AppWindowsHub {
          let pres = self.presentation.clone();
          let qh = self.qh.clone();
          if let Some(view) = self.views.get_mut(&sid) {
@@ -12500,7 +12627,7 @@ index f2e3a555..2dc0d19e 100644
                  self.screen_size,
                  &comp,
                  shm.as_ref(),
-@@ -808,6 +2127,32 @@ impl AppWindowsHub {
+@@ -808,6 +2132,32 @@ impl AppWindowsHub {
                  sdr_nits,
                  &qh,
              );
@@ -12533,7 +12660,7 @@ index f2e3a555..2dc0d19e 100644
          }
      }
  
-@@ -820,6 +2165,12 @@ impl AppWindowsHub {
+@@ -820,6 +2170,12 @@ impl AppWindowsHub {
              return;
          }
          self.ensure_connections();
@@ -12546,7 +12673,7 @@ index f2e3a555..2dc0d19e 100644
          self.published.flush();
      }
  
-@@ -840,9 +2191,17 @@ impl AppWindowsHub {
+@@ -840,9 +2196,17 @@ impl AppWindowsHub {
      }
  
      pub(super) fn on_surface_focused(&mut self, sid: u32) {
@@ -12565,7 +12692,7 @@ index f2e3a555..2dc0d19e 100644
          {
              self.send_request(req);
          }
-@@ -850,9 +2209,58 @@ impl AppWindowsHub {
+@@ -850,9 +2214,58 @@ impl AppWindowsHub {
  
      pub(super) fn on_pointer_move(&mut self, sid: u32, x: f64, y: f64, qh: &QueueHandle<Self>) {
          if self.buttons_down.is_empty() {
@@ -12580,8 +12707,7 @@ index f2e3a555..2dc0d19e 100644
 +        }
 +        if self.border_busy() {
 +            return;
-         }
--        if let Some(pt) = self.guest_point_for(sid, x, y) {
++        }
 +        if self.file_pointer_held || self.ui_drag.is_some() {
 +            return;
 +        }
@@ -12611,7 +12737,8 @@ index f2e3a555..2dc0d19e 100644
 +            }
 +            link.check_offer(serial, self.secure_surface.is_none() && view.uses_fit() && !view.cell.popup);
 +            return;
-+        }
+         }
+-        if let Some(pt) = self.guest_point_for(sid, x, y) {
 +        let rim = if self.buttons_down.is_empty() { apply_hover_cursor(self, sid, x, y, qh) } else { None };
 +        if let Some(mut pt) = self.guest_point_for(sid, x, y) {
 +            if let Some(edge) = rim
@@ -12626,7 +12753,7 @@ index f2e3a555..2dc0d19e 100644
              let pos = (tablet_value(pt.x, self.screen_size.w), tablet_value(pt.y, self.screen_size.h));
              if self.pending_abs == Some(pos) || (self.pending_abs.is_none() && self.last_pointer == Some(pos))
              {
-@@ -869,7 +2277,11 @@ impl AppWindowsHub {
+@@ -869,7 +2282,11 @@ impl AppWindowsHub {
          }
      }
  
@@ -12639,7 +12766,7 @@ index f2e3a555..2dc0d19e 100644
          let Some(pos) = self.pending_abs else { return };
          let Some(guest) = self.guest_input.as_mut() else { return };
          if !guest.knows_mice() {
-@@ -889,16 +2301,80 @@ impl AppWindowsHub {
+@@ -889,16 +2306,80 @@ impl AppWindowsHub {
      }
  
      pub(super) fn handle_button(&mut self, sid: u32, name: &'static str, down: bool) {
@@ -12721,7 +12848,7 @@ index f2e3a555..2dc0d19e 100644
              guest.move_to(pos.0, pos.1);
              guest.button(name, down);
              guest.flush();
-@@ -911,6 +2387,12 @@ impl AppWindowsHub {
+@@ -911,6 +2392,12 @@ impl AppWindowsHub {
      }
  
      pub(super) fn handle_key(&mut self, evdev: u32, down: bool) {
@@ -12734,7 +12861,7 @@ index f2e3a555..2dc0d19e 100644
          for (x_code, pressed) in self.super_tap.key(evdev + 8, down) {
              self.send_guest_key(x_code.saturating_sub(8), pressed);
          }
-@@ -931,6 +2413,19 @@ impl AppWindowsHub {
+@@ -931,6 +2418,19 @@ impl AppWindowsHub {
      }
  
      pub(super) fn handle_scroll(&mut self, delta: f64, in_pixels: bool) {
@@ -12754,7 +12881,7 @@ index f2e3a555..2dc0d19e 100644
          let steps = wheel_steps(&mut self.wheel_rest, delta, in_pixels);
          if steps == 0 {
              return;
-@@ -945,24 +2440,98 @@ impl AppWindowsHub {
+@@ -945,24 +2445,98 @@ impl AppWindowsHub {
          }
      }
  
@@ -15235,10 +15362,10 @@ index 2817230d..120d754e 100644
          let mut rig = Rig::new();
 diff --git a/linux/screen/src/app_windows/planes.rs b/linux/screen/src/app_windows/planes.rs
 new file mode 100644
-index 00000000..c1ee648c
+index 00000000..a8b8b619
 --- /dev/null
 +++ b/linux/screen/src/app_windows/planes.rs
-@@ -0,0 +1,2964 @@
+@@ -0,0 +1,2972 @@
 +//! Match the guest's input stack to the Wayland target, without reordering
 +//! the atlas. Coordinates are in the visible native frame, never the crop.
 +//! No pointer history on disk and no round trip on the button path.
@@ -15442,7 +15569,9 @@ index 00000000..c1ee648c
 +                for c in cells {
 +                    if !c.popup
 +                        && c.state == State::Shown
-+                        && intersects(popup.frame, c.cell)
++                        // A source may be packed far from its real HWND.
++                        // Other surfaces only need a hold at the sprite.
++                        && (c.id == popup.parent || intersects(popup.frame, c.cell))
 +                        && hosted.contains_key(&c.id)
 +                    {
 +                        next.insert(c.id.clone());
@@ -17513,6 +17642,12 @@ index 00000000..c1ee648c
 +        crops.layout(&cells, &hosted, &mut vec![]);
 +        assert!(crops.holds("461514") && crops.holds("7"));
 +        assert!(crops.next_frame().is_empty());
++        // The pointer has left the source, whose packed cell no
++        // longer intersects the real drag window.
++        cells[2].frame.x = 100;
++        crops.layout(&cells, &hosted, &mut vec![]);
++        assert!(crops.next_frame().is_empty());
++        assert!(crops.holds("461514") && crops.holds("7"));
 +        cells[2].plane["filePreview"] = json!(false);
 +        crops.layout(&cells, &hosted, &mut vec![]);
 +        assert!(crops.holds("461514") && crops.holds("7"));

@@ -86,9 +86,12 @@ public static class ExplorerVisual {
   if ($items.Count -gt 0 -and $items.Count -le 128) {
    # The guest can render a special folder even if it cannot be exported.
    # Never include a guest-only path in the reply.
-   $first=$items.Item(0).Path
-   # Only a type hint. A guest path still requires a verified mount.
-   $folder=[bool]($items.Item(0).IsFileSystem -and $items.Item(0).IsFolder -and $first -and [IO.Directory]::Exists($first))
+   $item=$items.Item(0)
+   $first=$item.Path
+   # Home also exposes virtual shell folders. Exclude browsable archive
+   # files. This hint never grants access to the selection.
+   $folder=[bool]($item.IsFolder -and ((-not $item.IsFileSystem -and $first -like '::*') -or
+                  ($first -and [IO.Directory]::Exists($first))))
    if ($first -and $first.Length -le 32767 -and $first -match '^(?:[A-Za-z]:\\|::\{)') {
     try { $icon=[ExplorerVisual]::Capture($first) } catch {}
    }
