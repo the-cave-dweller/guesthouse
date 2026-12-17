@@ -2,13 +2,11 @@ name: macOS guest plugin ZIPs
 on:
   workflow_dispatch:
   push:
-    branches: [main, plugins]
+    branches: [main]
     paths:
       - 'plugins/Apple/**'
       - 'plugins/pack.py'
-      - 'shared/plugins/**'
-      - 'linux/app-core/src/plugins/**'
-      - 'linux/app-core/src/actions/macos.rs'
+      - 'plugins/api1/**'
       - '.github/workflows/macos-plugins.yml'
 
 permissions:
@@ -22,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the CPU companion and package both plugins
+      - name: Package the CPU companion for API 1
         run: bash plugins/Apple/pack-all.sh target/macos-plugins
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

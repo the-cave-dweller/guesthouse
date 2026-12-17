@@ -1,5 +1,0 @@
-It has no program on this PC.
-It installs its own program in Windows.
-Windows installers can make system-wide changes, including installing drivers. Removing the plugin may leave those changes in place.
-fonts-service.exe runs as a Windows service, as LOCAL SERVICE.
-It runs setup.exe /quiet once, as SYSTEM, when it installs.

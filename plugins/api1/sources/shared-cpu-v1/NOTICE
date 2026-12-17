@@ -1,0 +1,3 @@
+Guesthouse plugin for Linux. Adapted from shared-cpu 0.2.9 for API 1.
+The plugin checks the guest type on connection. License in LICENSE.
+Actions use a choice row. Each action runs only on a live selection change.

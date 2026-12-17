@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Per-session opt-in for the existing SpatialHub viewer. No capture or device access."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import signal
+import socket
+import stat
+import time
+
+PLUGIN = "spatial-game-depth"
+EVENTS = ["signed-in","nobody-signed-in","guest-restarting","qemu-replaced","stopping","stopped"]
+EXCLUDED = {"steam", "steamwebhelper", "explorer", "applicationframehost", "msedge",
+            "epicgameslauncher", "goggalaxy", "eadesktop", "gamebar", "program"}
+
+
+def names(value, video=False):
+    # Match the executable stem in Guesthouse's per-program Wayland app ID.
+    if not isinstance(value, str) or len(value) > 800:
+        return set()
+    result = set()
+    for candidate in value.split(","):
+        item = candidate.strip().lower()
+        if not re.fullmatch(r"[^/\\:*?\"<>|\x00-\x1f]+\.exe", item):
+            continue
+        slug = re.sub("[^a-z0-9]+", "-", item[:-4]).strip("-")
+        if 0 < len(slug) <= 96 and (slug not in EXCLUDED or (video and slug == "msedge")):
+            result.add(slug)
+    return result
+
+
+def selected(settings):
+    wanted = names(settings.get("games"))
+    videos = names(settings.get("videos"), video=True)
+    # Conflicting overrides fall back to automatic detection without depth.
+    conflicts = wanted & videos
+    wanted -= conflicts
+    videos -= conflicts
+    follow = settings.get("follow_fullscreen") is True
+    # A screen never identifies the foreground executable. Keep it separate
+    # from the list, including a real program called "screen.exe".
+    if settings.get("screen_game") is True and not follow:
+        wanted.add("@screen")
+    if settings.get("provider") is True and wanted - {"@screen"}:
+        wanted |= {key + ".provider" for key in wanted}
+    wanted |= {key + ".video" for key in videos}
+    if follow:
+        wanted.update(("@screen.follow", "@card"))
+    return wanted
+
+
+def pci_address(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f][.][0-7]", value.lower()):
+        return value.lower().encode("ascii")
+    return b""
+
+
+def live_card(machine, socket_path):
+    # The fork records a temporary NVIDIA selection next to this slot's
+    # plugins directory. Another slot or a recycled PID must never win.
+    if not socket_path:
+        return b""
+    connection = Path(socket_path)
+    if connection.name != PLUGIN + ".sock" or connection.parent.name != "plugins":
+        return b""
+    note = connection.parent.parent / "nvidia-gpu-pv.json"
+    try:
+        fd = os.open(note, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                    info.st_size > 512 or info.st_mode & 0o022):
+                return b""
+            value = json.loads(os.read(fd, 513))
+        finally:
+            os.close(fd)
+        if not isinstance(value, list) or len(value) != 4:
+            return b""
+        name, pid, tick, address = value
+        if name != machine or type(pid) is not int or pid <= 0 or type(tick) is not int:
+            return b""
+        # Field 22 follows the process name, which can contain spaces and ')'.
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+        if fields[0] not in (b"X", b"Z") and int(fields[19]) == tick:
+            return pci_address(address)
+    except (OSError, ValueError, IndexError, RecursionError):
+        pass
+    return b""
+
+
+def render_card(machine, env):
+    # A cold-start override is deliberately absent from machine.json.
+    current = live_card(machine, env.get("GUESTHOUSE_PLUGIN_SOCKET"))
+    if current:
+        return current
+    try:
+        store = Path(env["GUESTHOUSE_STORE"])
+        folder = Path(env["GUESTHOUSE_MACHINES"])
+        config = json.loads((folder / machine / "machine.json").read_text())
+        return pci_address(config.get("amd_gpu") or json.loads((store / "setup/setup.json").read_text())["card"]["pci"])
+    except (KeyError, AttributeError, OSError, ValueError, TypeError):
+        return b""
+
+
+# Host policy stays outside the share. The guest sees only normalized names
+# and whether the user enabled a depth channel for that name.
+WATCH = re.compile(rb"VHW1 [0-9a-f]{16}\n(?:[DGV] [a-z0-9-]{1,96}\n)*")
+PULSE = re.compile(rb"VHF1 ([0-9a-f]{16}) ([0-9]{1,20}) (S|0|[1-9][0-9]{0,9}) ([a-z0-9-]{1,96})\n")
+
+
+class Fullscreen:
+    """Follow one signed-in session. Neither guest time nor file mtime is trusted."""
+    def __init__(self, maps, wanted):
+        self.token = secrets.token_hex(8).encode()
+        self.keys = {}
+        for name in wanted:
+            if name.endswith(".video"):
+                self.keys[name[:-6]] = "V"
+            elif "." not in name and not name.startswith("@"):
+                self.keys[name] = "D" if name + ".provider" in wanted else "G"
+        self.watch = b"VHW1 " + self.token + b"\n" + b"".join(
+            f"{role} {key}\n".encode() for key, role in sorted(self.keys.items()))
+        self.last = None
+        self.seen = -10.0
+        self.key = ""
+        self.folder = os.open(maps, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(self.folder)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077 or not WATCH.fullmatch(self.watch):
+                raise ValueError("Invalid fullscreen folder or list")
+            old = self.read("@watch", 4096)
+            if old is not None and not WATCH.fullmatch(old):
+                raise ValueError("Reserved watch file is in use")
+            tmp = ".watch-" + self.token.decode()
+            fd = os.open(tmp, os.O_EXCL | os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=self.folder)
+            try:
+                if os.write(fd, self.watch) != len(self.watch):
+                    raise OSError("Short write")
+                os.replace(tmp, "@watch", src_dir_fd=self.folder, dst_dir_fd=self.folder)
+            finally:
+                os.close(fd)
+                try:
+                    os.unlink(tmp, dir_fd=self.folder)
+                except FileNotFoundError:
+                    pass
+        except BaseException:
+            os.close(self.folder)
+            raise
+
+    def read(self, name, limit):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.folder)
+        except FileNotFoundError:
+            return None
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                    info.st_nlink != 1 or info.st_size > limit):
+                raise ValueError("Invalid shared file")
+            return os.read(fd, limit + 1)
+        finally:
+            os.close(fd)
+
+    def poll(self, now):
+        try:
+            msg = PULSE.fullmatch(self.read("@fullscreen", 160) or b"")
+        except (OSError, ValueError):
+            msg = None
+        # Require two distinct beats for the same application. Losing a
+        # producer, including across suspend, must invalidate the old beat.
+        if now - self.seen > 1.5:
+            self.last = None
+            self.key = ""
+        if msg and msg[1] == self.token:
+            steam, name = msg[3].decode(), msg[4].decode()
+            # Only the host decides the profile. A Steam launch without
+            # a manifest uses global game defaults, never a guessed ID.
+            role = self.keys.get(name, "V" if steam == "0" else "G")
+            key = ("V" if role == "V" else "G") + " " + steam + " " + name
+            if name in {"-", "steam", "steamwebhelper", "gamebar", "explorer"}:
+                self.key = ""
+                self.last = None
+            elif self.last != (key, msg[2]):
+                if self.last and self.last[0] == key:
+                    self.key = key
+                self.last = (key, msg[2])
+                self.seen = now
+        return self.key
+
+    def close(self):
+        try:
+            if self.read("@watch", 4096) == self.watch:
+                os.unlink("@watch", dir_fd=self.folder)
+        except (OSError, ValueError):
+            pass
+        finally:
+            os.close(self.folder)
+
+
+class Active:
+    """Publish a selection only while the guest user is signed in.
+
+    The viewer checks a lock on each marker. A stale file after a crash
+    cannot opt a game in. Compare inodes before unlinking on sign-out so
+    that an unrelated replacement survives.
+    """
+    def __init__(self, root, machine):
+        if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",machine):
+            raise ValueError("Invalid machine ID")
+        self.root = root
+        self.machine = machine
+        self.prefix = "spatialhub-vm." + machine + "."
+        self.opened = {}
+
+    def prepare_maps(self):
+        # The VM is granted access to this directory by the user, never
+        # to the session locks above it. Keep the folder across restarts.
+        maps = self.root / (self.prefix + "@maps")
+        maps.mkdir(mode=0o700, exist_ok=True)
+        info = maps.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Invalid provider folder")
+        return maps
+
+    def route(self, key):
+        # A fixed-size write replaces even a longer previous key without a
+        # truncate gap. This lock is outside the guest-writable directory.
+        _, fd = self.opened["@screen.follow"]
+        if os.pwrite(fd, b"route=" + key.encode().ljust(112), 0) != 118:
+            raise OSError("Incomplete fullscreen route")
+
+    def apply(self, wanted):
+        for item in self.opened.keys() - wanted:
+            path, fd = self.opened.pop(item)
+            try:
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(fd)
+        for item in wanted - self.opened.keys():
+            path = self.root / (self.prefix + item)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                        info.st_nlink != 1 or info.st_mode & 0o077):
+                    raise ValueError("Invalid session marker")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not os.path.samestat(info, path.lstat()):
+                    raise ValueError("Marker changed")
+                # Only replace our own short, versioned metadata after a
+                # crash. Never truncate unrelated content at this path.
+                card = render_card(self.machine, os.environ)
+                old = os.pread(fd, 119, 0)
+                if item == "@screen.follow":
+                    if old and (len(old) != 118 or not re.fullmatch(rb"route=(?:[GV] [0-9S]{1,10} [a-z0-9-]{1,96})? *", old)):
+                        raise ValueError("Unexpected route content")
+                    if os.pwrite(fd, b"route=" + b" " * 112, 0) != 118:
+                        raise OSError("Incomplete fullscreen route")
+                    self.opened[item] = (path, fd)
+                    continue
+                if old and not re.fullmatch(rb"pci=[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]", old):
+                    raise ValueError("Unexpected marker content")
+                payload = b"pci=" + card if card else b""
+                if old != payload:
+                    if payload:
+                        os.pwrite(fd, payload, 0)
+                    os.ftruncate(fd, len(payload))
+                self.opened[item] = (path,fd)
+            except BaseException:
+                os.close(fd)
+                raise
+
+
+def serve(conn, root, machine):
+    def send(t, **fields):
+        conn.sendall(json.dumps(dict(t=t,**fields)).encode())
+    def read():
+        data = conn.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        packet = json.loads(data)
+        if not isinstance(packet,dict):
+            raise ValueError("Invalid message")
+        return packet
+    send("hello",v=1,plugin=PLUGIN)
+    h = read()
+    if (h.get("t") != "hello" or h.get("v") != 1 or h.get("plugin") != PLUGIN or
+            h["machine"].get("os") != "windows" or h["machine"].get("id") != machine or
+            "events" not in h.get("granted",[])):
+        send("status", level="warn", text="Waiting for Windows session events.")
+        return
+    active = Active(root, machine)
+    # The viewer owns the output GPU, capture and depth computation.
+    # The plugin may only publish a profile while this user is signed in.
+    wanted = selected(h["settings"])
+    send("subscribe",id=1,kinds=EVENTS)
+    running = False
+    watch = None
+    current = ""
+    try:
+        while True:
+            if watch:
+                key = watch.poll(time.clock_gettime(time.CLOCK_BOOTTIME))
+                if key != current:
+                    active.route(key)
+                    current = key
+                if not select.select([conn], [], [], 0.1)[0]:
+                    continue
+            packet = read()
+            t = packet["t"]
+            if t == "revoked" or (t == "answer" and not packet.get("ok")):
+                return
+            if t == "settings":
+                wanted = selected(packet["settings"])
+            elif t == "event" and packet["kind"] in EVENTS:
+                if packet["kind"] in ("stopping","stopped"):
+                    return
+                running = packet["kind"] == "signed-in"
+            else:
+                continue
+            if watch:
+                active.route("")
+                watch.close()
+                watch = None
+                current = ""
+            providers = {name for name in wanted if name.endswith(".provider")}
+            game_count = len(providers - {"@screen.provider"})
+            maps = None
+            follow = "@screen.follow" in wanted
+            if providers or follow:
+                try:
+                    maps = active.prepare_maps()
+                    if running and follow:
+                        watch = Fullscreen(maps, wanted)
+                except (OSError, ValueError):
+                    active.apply(wanted - providers - {"@card", "@screen.follow"} if running else set())
+                    send("status", level="warn", text="Private folder unavailable. Automatic detection and shared depth are off.")
+                    continue
+            active.apply(wanted if running else set())
+            if not running:
+                send("status", level="ok", text="Waiting for Windows sign-in.")
+            elif watch:
+                send("status", level="ok", text=f"Following fullscreen apps with VirtualHub. Steam uses Games and other apps use Videos. Share only {maps} with Windows.")
+            elif maps:
+                send("status", level="ok", text=f"Provider enabled for {game_count} games. Share only {maps} with Windows. Local depth until maps arrive.")
+            elif "@screen" in wanted:
+                send("status", level="ok", text="Game effects selected for the full Windows screen and listed windows.")
+            elif not wanted:
+                send("status", level="warn", text="Enable fullscreen detection with VirtualHub or select an app manually.")
+            else:
+                send("status", level="ok", text=f"{len(wanted)} executable names selected for the SpatialHub viewer.")
+    finally:
+        active.apply(set())
+        if watch:
+            watch.close()
+
+
+def stop(*_):
+    raise SystemExit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM,stop)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as conn:
+        conn.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            serve(conn,Path("/run/user") / str(os.getuid()),os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError,BrokenPipeError,ConnectionResetError):
+            pass

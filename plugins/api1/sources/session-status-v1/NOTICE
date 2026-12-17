@@ -1,0 +1,2 @@
+Guesthouse plugin for Linux. Adapted from session-status 1.0.1 for API 1.
+The plugin checks the guest type on connection. License in LICENSE.

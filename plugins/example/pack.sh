@@ -19,12 +19,13 @@ die() {
     exit 1
 }
 
-cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target "$target" -p guesthouse-example-echo ||
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$repo/target"}
+cargo build --release --locked --manifest-path "$here/echo-service/Cargo.toml" --target "$target" -p guesthouse-example-echo ||
     die "The service didn't build."
 built=${CARGO_TARGET_DIR:-$repo/target}/$target/release/example-echo.exe
 [ -f "$built" ] || die "cargo built no $built."
 
-rm -rf "$plugin"
+[ ! -e "$plugin" ] || die "Choose a new output folder."
 mkdir -p "$plugin/bin" "$payload/bin"
 cp "$here/bin/example" "$plugin/bin/example"
 cp "$built" "$payload/bin/example-echo.exe"

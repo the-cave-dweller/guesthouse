@@ -1,5 +1,7 @@
 # Plasma Icons for Windows
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 This optional Guesthouse plugin uses the current Plasma icon theme for matching Explorer icons in the signed-in Windows account. It operates independently of the window viewer and of color synchronization.
 
 ## Enable or restore

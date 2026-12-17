@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Mirror exact Plasma icons while both the session and its option are active."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from theme import active_theme, desktop
+
+HERE = Path(__file__).resolve().parent
+PLUGIN = "plasma-icons-v1"
+
+
+def render():
+    data = subprocess.check_output(
+        [sys.executable, "-B", HERE / "theme.py"], timeout=12,
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1"))
+    if not data or len(data) > 2_000_000 or not isinstance(json.loads(data), dict):
+        raise ValueError("Invalid icon set")
+    return data
+
+
+class Session:
+    def __init__(self, machine):
+        self.machine = machine
+        self.owned = False
+        self.theme = None
+        self.renew_at = 0
+        self.message = None
+
+    def send(self, mode, data=b""):
+        return subprocess.check_output(
+            [HERE.parent / "components/plasma_icons/bin/plasma_icons", self.machine, mode], input=data, timeout=15
+        ).strip().decode("ascii")
+
+    def restore(self):
+        if self.owned:
+            if self.send("restore") not in {"absent", "restored"}:
+                raise ValueError("Waiting for icon removal")
+            self.owned = False
+        self.theme = self.message = None
+
+    def tick(self, enabled, signed, now):
+        if not signed:
+            return "ok", "Waiting for Windows sign-in." if enabled else "Using Windows icons."
+        if not enabled:
+            self.restore()
+            return "ok", "Using Windows icons."
+        name = active_theme(desktop()[0])
+        if self.theme == name and self.message:
+            if not self.owned or now < self.renew_at:
+                return self.message
+            if self.send("renew") in {"active", "unchanged"}:
+                self.renew_at = now + 30
+                return self.message
+        data = render()
+        if not json.loads(data):
+            self.restore()
+            self.message = ("warn", "No matching icons in this Plasma theme. Keeping Windows icons.")
+        else:
+            self.owned = True
+            state = self.send("start", data)
+            if state not in {"active", "unchanged"}:
+                raise ValueError("Icon session unavailable")
+            self.renew_at = now + 30
+            self.message = (("ok", "Using matching Plasma icons. Other Windows icons are unchanged.")
+                            if state == "active" else ("ok", "Keeping your Windows icon customizations."))
+        self.theme = name
+        return self.message
+
+
+def serve(link):
+    def say(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    machine = os.environ["GUESTHOUSE_MACHINE"]
+    say("hello", v=1, plugin=PLUGIN)
+    hello = json.loads(link.recv(65537))
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != PLUGIN
+            or hello["machine"].get("id") != machine or hello["machine"].get("os") != "windows"
+            or "events" not in hello.get("granted", [])):
+        say("status", level="warn", text="Select a Windows machine and allow session events.")
+        return
+    say("subscribe", id=1, kinds=["signed-in", "nobody-signed-in", "guest-restarting", "stopping", "stopped"])
+    enabled = hello["settings"].get("sync_icons") is True
+    signed = False
+    session = Session(machine)
+    previous = None
+    link.settimeout(4)
+    try:
+        while True:
+            try:
+                current = session.tick(enabled, signed, time.monotonic())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                current = "warn", "Check Linux PySide6 and the Windows session tools. Retrying."
+            if current != previous:
+                say("status", level=current[0], text=current[1])
+                previous = current
+            try:
+                data = link.recv(65537)
+            except TimeoutError:
+                continue
+            if not data or len(data) > 65536:
+                break
+            msg = json.loads(data)
+            if msg["t"] == "revoked" or (msg["t"] == "answer" and not msg["ok"]):
+                break
+            if msg["t"] == "settings":
+                enabled = msg["settings"].get("sync_icons") is True
+            if msg["t"] == "event":
+                kind = msg["kind"]
+                if kind in {"stopping", "stopped", "guest-restarting"}:
+                    if session.owned:
+                        try:
+                            session.restore()
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            pass
+                    if kind != "guest-restarting":
+                        break
+                if kind in {"signed-in", "nobody-signed-in", "guest-restarting"}:
+                    signed = kind == "signed-in"
+                    session.theme = None
+    finally:
+        if signed and session.owned:
+            session.restore()
+
+
+if __name__ == "__main__":
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as connection:
+        connection.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        serve(connection)

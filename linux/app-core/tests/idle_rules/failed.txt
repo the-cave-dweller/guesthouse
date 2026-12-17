@@ -1,3 +1,0 @@
-sessions failed
-power failed
-input failed

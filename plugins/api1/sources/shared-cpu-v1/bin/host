@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Per-machine work setup. All live CPU moves go through the plugin API."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import sys
+import socket
+import subprocess
+import time
+
+sys.dont_write_bytecode = True
+from machine_info import read as read_machine
+
+# Standalone Linux builds can omit GUESTHOUSE_PROGRAM. Stay with the
+# parent installation instead of finding another install on PATH.
+if not os.environ.get("GUESTHOUSE_PROGRAM"):
+    try:
+        parent = Path("/proc") / str(os.getppid()) / "exe"
+        host_exe = parent.resolve(strict=True)
+        if host_exe.name == "guesthouse-plugin-host" and (host_exe.parent / "guesthouse-vm").is_file():
+            os.environ["GUESTHOUSE_PROGRAM"] = str(host_exe.parent)
+    except OSError:
+        pass
+
+PLUGIN = "shared-cpu-v1"
+BALANCED = "Balanced"
+AUTO = "Prefer 3D V-Cache"
+PHYSICAL = "Physical cores"
+MODES = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+
+
+def audio(kind):
+    try:
+        raw = subprocess.check_output(["pactl", "list", "short", kind], timeout=3,
+                                      stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    endpoints = [f[1] for row in raw.splitlines() if len(f := row.split()) >= 2
+                 and not f[1].endswith(".monitor") and f[1] != "auto_null"]
+    return "available" if endpoints else "none found"
+
+
+def report(vm, machine):
+    info = read_machine(vm, machine)
+    if info.get("id") != machine:
+        raise ValueError("Wrong machine")
+    keys = [("Virtual CPUs", "cores"), ("RAM", "ram"), ("Virtual sound", "sound"),
+            ("App Windows", "app-windows")]
+    lines = ["Windows machine settings", display_details(info, machine, {})[1]]
+    for label, key in keys:
+        value = str(info.get(key, "unknown"))
+        lines.append(f"{label} — {value}" if re.fullmatch(r"[\w .()+/-]{1,64}", value) else f"{label} — unknown")
+    inputs = any(Path("/sys/class/video4linux").glob("video*"))
+    lines += ["", "Linux host", "Audio output — " + audio("sinks"), "Audio input — " + audio("sources"),
+              "Video device nodes — " + ("present" if inputs else "none found"),
+              "", "These checks do not record audio or video or verify a feed inside Windows.",
+              "Use the host device settings for physical USB devices."]
+    return "\n".join(lines)
+
+
+def labels(settings):
+    gpu = settings.get("gpu_label", "").strip() or "GPU"
+    screen = settings.get("screen_label", "").strip() or "Virtual monitor"
+    return f"{gpu[:40]} · {screen[:40]}"
+
+
+def display_details(data, machine, settings):
+    title = labels(settings)
+    try:
+        if not isinstance(data, dict) or data.get("id") != machine:
+            raise ValueError
+        fields = [data.get(k) for k in ("screen", "refresh", "display-driver")]
+        if not all(isinstance(v, str) and re.fullmatch(r"[\w .()+/-]{1,30}", v) for v in fields):
+            raise ValueError
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "warn", f"{title} · Display settings unavailable. Check the host version."
+    return "ok", f"{title} · {fields[0]} at {fields[1]} · Driver: {fields[2]}"
+
+
+def show_report(machine):
+    # Keep a modal dialog and device probes outside the placement loop.
+    vm = Path(os.environ["GUESTHOUSE_PROGRAM"]) / "guesthouse-vm"
+    try:
+        result = report(vm, machine)
+        return subprocess.call(["kdialog", "--title", "PC Workspace", "--msgbox", result])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
+
+
+def physical_target(count, root=Path("/sys/devices/system/cpu")):
+    """Offer Guesthouse one allowed logical CPU per distinct physical core."""
+    if not count or count < 1:
+        return None
+    try:
+        groups = {}
+        for cpu in sorted(os.sched_getaffinity(0)):
+            # The full sibling list identifies a core across sockets, even if
+            # the current cpuset omits its lowest-numbered hardware thread.
+            path = root / f"cpu{cpu}/topology/core_cpus_list"
+            siblings = path.read_text().strip()
+            if not siblings:
+                return None
+            groups.setdefault(siblings, cpu)
+        if count > len(groups):
+            return None
+        return ",".join(map(str, groups.values()))
+    except OSError:
+        return None
+
+
+def topology(root=Path("/sys/devices/system/cpu")):
+    # Use the same L3 size criterion as the host. Count physical cores only
+    # once so two busy siblings do not look like spare physical capacity.
+    try:
+        sizes = {}
+        siblings = set()
+        groups = {}
+        for cpu in os.sched_getaffinity(0):
+            folder = root / f"cpu{cpu}"
+            sizes[cpu] = int((folder / "cache/index3/size").read_text().strip().removesuffix("K"))
+            groups[cpu] = (folder / "topology/thread_siblings_list").read_text().strip()
+        if len(set(sizes.values())) != 2:
+            return None
+        fast = {cpu for cpu, size in sizes.items() if size == max(sizes.values())}
+        siblings.update(groups[cpu] for cpu in fast)
+        return fast, len(siblings)
+    except (ValueError, OSError):
+        return None
+
+
+def counters(include_guest=False):
+    sample = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        key, *fields = line.split()
+        if key.startswith("cpu") and key[3:].isdigit():
+            # Linux includes the guest counters in user and nice.
+            ticks = [int(n) for n in fields[:8]]
+            row = sum(ticks), sum(ticks) - ticks[3] - ticks[4]
+            if include_guest:
+                row += (sum(map(int, fields[8:10])),)
+            sample[int(key[3:])] = row
+    return sample
+
+
+class Preference:
+    """Open up under pressure quickly. Require sustained headroom to narrow again."""
+    def __init__(self, layout):
+        self.layout = layout
+        self.previous = None
+        self.light = self.heavy = 0
+        self.mode = "Startup"
+
+    def sample(self, current):
+        previous, self.previous = self.previous, current
+        if previous is None or not self.layout:
+            return self.mode
+        fast, cores = self.layout
+        busy = {}
+        for cpu, (total, used) in current.items():
+            if cpu not in previous or total <= previous[cpu][0]:
+                continue
+            busy[cpu] = max(0, min(1, (used - previous[cpu][1]) / (total - previous[cpu][0])))
+        if not fast.issubset(busy) or not cores:
+            self.mode, self.light, self.heavy = "Startup", 0, 0
+            return self.mode
+        total_busy = sum(busy.values()) / cores
+        fast_busy = sum(busy[cpu] for cpu in fast) / cores
+        self.heavy = self.heavy + 1 if fast_busy >= 0.78 or total_busy >= 1.0 else 0
+        self.light = self.light + 1 if fast_busy < 0.4 and total_busy < 0.55 else 0
+        if self.heavy >= 2:
+            self.mode = "Startup"
+        elif self.light >= 8:
+            self.mode = "Cache only"
+        return self.mode
+
+
+def game_names(text):
+    # Never pass an executable to a shell. Compare basenames only.
+    return {name.casefold() for part in text.split(",")
+            if re.fullmatch(r'[^/\\:*?"<>|\x00-\x1f]{1,240}\.exe', name := part.strip(), re.I)}
+
+
+def has_window_viewer():
+    # Never start a helper just to sample the foreground game. Show Screen
+    # owns the unmodified Windows desktop until its viewer releases the lock.
+    socket_path = os.environ.get("GUESTHOUSE_PLUGIN_SOCKET")
+    if not socket_path:
+        return False
+    notes = Path(socket_path).parent.parent
+    if not notes.name.endswith("-notes"):
+        return False
+    try:
+        with (notes / "app-windows-viewer.lock").open("rb") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def game_focused(machine, names):
+    program = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if not names or not program.is_absolute() or not machine or machine.startswith("-") or not has_window_viewer():
+        return False
+    try:
+        raw = subprocess.check_output([program / "guesthouse-vm", "windows", machine, "--json"],
+                                      timeout=2, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        rows = json.loads(raw)["cells"]
+        return any(c.get("focus") is True and not c.get("popup") and c.get("state") == "shown"
+                   and str(c.get("exe", "")).casefold() in names for c in rows if isinstance(c, dict))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
+def pressure(resource="cpu"):
+    try:
+        row = (Path("/proc/pressure") / resource).read_text().splitlines()[0]
+        return float(row.split("avg10=")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+class Balance:
+    """Prefer separate cores, free the scheduler under host contention, and
+    favor the large L3 for a selected game while its working set still fits."""
+    def __init__(self, count, layout):
+        self.layout = layout
+        self.normal = PHYSICAL if physical_target(count) else "Startup"
+        # An SMT sibling is not another physical cache core. Pinning the
+        # guest onto too few cores can queue one vCPU while others are idle.
+        self.cache_fits = bool(layout and count and count <= layout[1])
+        self.previous = None
+        self.hot = self.quiet = self.play = self.away = self.heavy = self.light = 0
+        self.yielding = self.gaming = self.spread = False
+        self.mode = self.normal
+
+    def sample(self, now, focused, stalled):
+        # Convert cumulative CPU counters to work over one shared interval.
+        # A CPU hotplug changes the key set, so discard that interval rather
+        # than interpreting the new counter as a burst of activity.
+        old, self.previous = self.previous, now
+        if not old or now.keys() != old.keys():
+            return
+        total = host = 0
+        for cpu, (ticks, active, guest) in now.items():
+            dt = ticks - old[cpu][0]
+            if dt <= 0:
+                continue
+            work = min(dt, max(0, active - old[cpu][1]))
+            total += work / dt
+            host += max(0, work - max(0, guest - old[cpu][2])) / dt
+        # Do not count a busy guest twice as Linux demand. PSI is a percentage
+        # of time with runnable work waiting, not a CPU utilization reading.
+        self.hot = self.hot + 1 if stalled >= 8 or host >= len(now) * .38 else 0
+        self.quiet = self.quiet + 1 if stalled < 2 and host < len(now) * .22 else 0
+        if self.hot >= 3:
+            self.yielding = True
+        elif self.quiet >= 15:
+            self.yielding = False
+        self.play = self.play + 1 if focused else 0
+        self.away = self.away + 1 if not focused else 0
+        if self.play >= 2:
+            self.gaming = True
+        elif self.away >= 3:
+            self.gaming = False
+        if self.layout:
+            fast, cores = self.layout
+            self.heavy = self.heavy + 1 if total >= cores * .85 else 0
+            self.light = self.light + 1 if total < cores * .55 else 0
+            if self.heavy >= 2:
+                self.spread = True
+            elif self.light >= 12:
+                self.spread = False
+        # Linux contention wins over the cache preference. Startup gives the
+        # scheduler its original placement without offlining a physical CPU.
+        self.mode = self.normal
+        if self.yielding:
+            self.mode = "Startup"
+        elif self.gaming:
+            # Restore the user's original affinity when a game outgrows
+            # the cache group. Linux can migrate blocked vCPUs on its own.
+            self.mode = ("Cache only" if self.cache_fits and not self.spread
+                         and self.normal == PHYSICAL else "Startup")
+
+
+def cpu_count(machine):
+    base = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if not machine or machine.startswith("-") or not base.is_absolute():
+        return None
+    try:
+        count = int(read_machine(base / "guesthouse-vm", machine)["cores"])
+        return count if 0 < count <= 8192 else None
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def headroom():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return f" Linux has {int(line.split()[1]) / 1048576:.1f} GiB available."
+    except (OSError, ValueError, IndexError):
+        pass
+    return ""
+
+
+def requested(old, new):
+    # A selection at startup, a repeat notification or a return to Ready
+    # must never execute a saved action.
+    value = new.get("action")
+    if value == old.get("action"):
+        return None
+    return {'Check setup': 'check'}.get(value)
+
+
+def run(link, machine):
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    def receive():
+        data = link.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        msg = json.loads(data)
+        if not isinstance(msg, dict):
+            raise ValueError
+        return msg
+
+    send("hello", v=1, plugin=PLUGIN)
+    h = receive()
+    target = h.get("machine", {})
+    if (h.get("t") != "hello" or h.get("v") != 1 or h.get("plugin") != PLUGIN
+            or not machine or target.get("os") != "windows" or target.get("id") != machine
+            or not {"events", "move-vcpus"}.issubset(h.get("granted", []))):
+        send("status", level="warn", text="Windows and both session and CPU permissions are required.")
+        return
+    send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
+    usb = None
+    if "usb_action" in h["settings"]:
+        if "usb-devices" not in h["granted"]:
+            send("status", level="warn", text="This edition needs your permission for the selected USB model.")
+            return
+        from usb_control import UsbControl
+        usb = UsbControl(send)
+    options = h["settings"]
+    setting = options["placement"]
+    dialog = balance = None
+    names = game_names(options.get("games", ""))
+    policy = Preference(topology())
+    sample_at = 0.0
+    # The initial session already has its configured boot policy. Do not
+    # disturb a running user's manual placement just by enabling the plugin.
+    handled = "Startup"
+    count = None
+    ready = False
+    pending = None
+    serial = 1
+    next_move = report_at = 0.0
+    level, summary = "ok", "Following the initial CPU placement."
+    while setting in MODES or setting in (AUTO, PHYSICAL, BALANCED):
+        now = time.monotonic()
+        if usb:
+            usb.expire(now)
+        if dialog and dialog.poll() is not None:
+            if dialog.returncode:
+                send("status", level="warn", text="Check KDialog and the Guesthouse version.")
+            dialog = None
+        if ready and setting == AUTO and now >= sample_at:
+            sample_at = now + 1
+            try:
+                if policy.layout:
+                    policy.sample(counters())
+                else:
+                    level, summary = "warn", "No distinct cache groups. Using startup placement."
+            except (OSError, ValueError, IndexError):
+                policy = Preference(None)
+        wanted = policy.mode if setting == AUTO else setting
+        if setting == BALANCED and ready:
+            if balance is None:
+                balance = Balance(count, policy.layout)
+            if now >= sample_at:
+                try:
+                    playing = game_focused(machine, names)
+                    balance.sample(counters(True), playing, pressure())
+                except (OSError, ValueError, IndexError):
+                    balance = Balance(count, None)
+                now = time.monotonic()
+                sample_at = now + 1
+            wanted = balance.mode
+        if ready and pending is None and handled != wanted and now >= next_move:
+            target = physical_target(count) if wanted == PHYSICAL else MODES[wanted]
+            if target is None:
+                handled = wanted
+                level, report_at = "warn", 0
+                summary = "Cannot confirm enough distinct cores. Placement unchanged. Choose Startup to reset."
+            else:
+                serial += 1
+                pending = (serial, wanted, now + 10)
+                send("move-vcpus", id=serial, to=target)
+                next_move = now + 2.5
+        if pending and now >= pending[2]:
+            handled, pending = pending[1], None
+            level, summary, report_at = "warn", "The CPU request timed out. Check the current placement.", 0
+        if ready and not pending and wanted != handled:
+            # A setting changed during the rate limit. Do not report the
+            # previous placement as if it applied to the new selection.
+            report_at = next_move
+        if ready and now >= report_at and not pending:
+            prefix = f"{count} configured vCPUs. " if count else ""
+            if setting == BALANCED:
+                if balance and balance.gaming:
+                    prefix += "Game · " + handled + ". "
+                else:
+                    prefix += "Balanced · " + handled + ". "
+            title = labels(options) + " · " if options.get("gpu_label") or options.get("screen_label") else ""
+            extra = headroom()
+            send("status", level=level, text=(title + prefix + summary + extra)[:200])
+            report_at = now + 30
+        wake = None
+        if ready:
+            wake = pending[2] if pending else min(report_at, next_move if wanted != handled else report_at)
+            if setting == BALANCED or (setting == AUTO and policy.layout):
+                wake = min(wake, sample_at)
+            if usb and usb.pending:
+                wake = min(wake, usb.deadline)
+            wake = max(0, wake - now)
+        if not select.select([link], [], [], wake)[0]:
+            continue
+        msg = receive()
+        t = msg.get("t")
+        if t == "revoked":
+            return
+        if t == "event":
+            kind = msg.get("kind")
+            if kind in ("stopping", "stopped"):
+                return
+            if kind == "qemu-replaced":
+                if usb:
+                    usb.pending = None
+                ready, pending, handled = False, None, "Startup"
+                balance = None
+                policy = Preference(topology())
+                level, summary, report_at = "ok", "Following the initial CPU placement.", 0
+            elif kind == "start-finished" and not ready:
+                count = cpu_count(machine)
+                ready = True
+        elif t == "settings":
+            previous, options = options, msg["settings"]
+            if usb and ready and options.get("usb_action") != previous.get("usb_action"):
+                serial = usb.select(options.get("usb_action"), serial)
+            if requested(previous, options) == "check" and not dialog:
+                try:
+                    check = "--report"
+                    dialog = subprocess.Popen([sys.executable, __file__, check, machine],
+                                              stdin=subprocess.DEVNULL)
+                except OSError:
+                    send("status", level="warn", text="Cannot start the setup check.")
+            new_names = game_names(options.get("games", ""))
+            if setting != options["placement"] or names != new_names:
+                names = new_names
+                balance = None
+                setting = options["placement"]
+                policy = Preference(topology())
+                sample_at = 0.0
+            report_at = 0.0
+        elif t == "answer":
+            if msg.get("id") == 1 and msg.get("ok") is not True:
+                return
+            if usb and usb.pending and msg.get("id") == usb.pending[0]:
+                serial = usb.answer(msg, serial)
+                continue
+            if pending and msg.get("id") == pending[0]:
+                handled, pending = pending[1], None
+                if msg.get("ok") is True:
+                    level, summary = "ok", f"Applied {handled} CPU placement."
+                    if handled == PHYSICAL:
+                        summary = "One hardware thread per physical core requested. Linux still shares the cores."
+                else:
+                    level, summary = "warn", "Placement declined. Check the CPU groups on this PC."
+                report_at = 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--report":
+        if sys.argv[2] != os.environ.get("GUESTHOUSE_MACHINE") or sys.argv[2].startswith("-"):
+            raise SystemExit(2)
+        raise SystemExit(show_report(sys.argv[2]))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
+        link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            run(link, os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pass

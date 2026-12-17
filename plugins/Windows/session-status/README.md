@@ -1,5 +1,7 @@
 # Windows Session Status
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 This example distinguishes a running virtual machine from a signed-in Windows desktop. It shows **Signed in** or **Waiting for sign-in** on its plugin row.
 
 ## Requirements and access

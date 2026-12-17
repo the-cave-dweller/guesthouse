@@ -1,5 +1,7 @@
 # RTX 50 Multi Frame Generation
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 This optional Linux companion requests a 6× multiplier for Cyberpunk 2077 in
 an installed Windows GPU-PV guest. It edits the signed-in player's existing
 settings. It needs Guesthouse Tools, Python 3 on Linux, one active GeForce

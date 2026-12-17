@@ -1,0 +1,21 @@
+api = 1
+targets = ["windows"]
+id = "rtx-frame-generation-v1"
+name = "Windows RTX 50 Frame Generation (v1)"
+version = "0.1.1"
+description = "Check or request DLSS 6x for Cyberpunk 2077 on RTX 50. Close the game first. Turn off automatic mode and restore before removal."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "action"
+kind = "choice"
+label = "Run once · Ready to repeat"
+choices = ["Ready", "Check", "Request 6x", "Restore"]
+default = "Ready"
+
+[[setting]]
+key = "automatic"
+kind = "toggle"
+label = "Request 6x at Windows sign-in"
+default = false

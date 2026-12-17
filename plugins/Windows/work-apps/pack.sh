@@ -7,7 +7,7 @@ out=${1:-"$root/target/plugins"}
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 mkdir "$temp/source"
-git -C "$root" archive HEAD | tar -x -C "$temp/source"
+bash "$root/plugins/api1/extract-sdk.sh" "$temp/source"
 install -Dm644 "$here/work_catalog.rs" "$temp/source/linux/app-core/examples/work_catalog.rs"
 (
     cd "$temp/source"

@@ -1,0 +1,40 @@
+api = 1
+targets = ["windows"]
+id = "spatial-game-depth"
+name = "SpatialHub game and video profiles"
+description = "Apply Linux game and video settings to fullscreen Windows apps. Requires SpatialHub 3.6.22. Show Screen tracking needs VirtualHub 3.5.8."
+version = "0.2.1"
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "games"
+kind = "text"
+label = "Games and depth list (.exe, comma sep.)"
+longest = 800
+default = ""
+
+[[setting]]
+key = "screen_game"
+kind = "toggle"
+label = "Game effects for all of Show Screen"
+default = false
+
+[[setting]]
+key = "provider"
+kind = "toggle"
+label = "Depth for listed games (share required)"
+default = false
+
+[[setting]]
+key = "videos"
+kind = "text"
+label = "Video overrides (.exe, comma separated)"
+longest = 800
+default = ""
+
+[[setting]]
+key = "follow_fullscreen"
+kind = "toggle"
+label = "Follow fullscreen in KWin (needs share)"
+default = false

@@ -1,4 +1,0 @@
-SHA256 (example.iso) = 0123456789abcdef
-- a line that starts with a dash   
-	trailing tab and spaces 	 
-last line

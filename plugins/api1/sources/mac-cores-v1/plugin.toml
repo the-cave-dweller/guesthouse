@@ -1,0 +1,16 @@
+api = 1
+targets = ["macos"]
+id = "mac-cores-v1"
+name = "macOS CPU Placement (v1)"
+version = "0.1.1"
+description = "Move existing macOS vCPUs on Linux. This edition leaves scheduling priority and CPU count unchanged."
+run = "bin/host"
+capabilities = ["events", "move-vcpus"]
+
+[[setting]]
+key = "placement"
+kind = "choice"
+scope = "machine"
+label = "CPU placement"
+choices = ["Startup", "Physical cores", "Cache only", "Other cores"]
+default = "Startup"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The example plugin's program against a stand-in Guesthouse, which sends what the plugin link's golden
-files in shared/plugins hold, and pack.sh with a stand-in cargo.
+files in tests/golden hold, and pack.sh with a stand-in cargo.
 
     python3 plugins/example/tests/test_example.py
 """
@@ -15,9 +15,8 @@ import unittest
 from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parents[1]
-REPO = EXAMPLE.parents[1]
 PROGRAM = EXAMPLE / "bin" / "example"
-GOLDEN = REPO / "shared" / "plugins" / "tests" / "golden"
+GOLDEN = EXAMPLE / "tests" / "golden"
 WAIT = 10
 
 

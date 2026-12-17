@@ -1,7 +1,7 @@
 # The example plugin
 
 A plugin to start from, as small as one can be and still use the main parts: a program on this PC, a
-setting, the machine's events, a guest port and a Windows payload. [docs/plugins.md](../../docs/plugins.md)
+setting, the machine's events, a guest port and a Windows payload. [docs/plugins.md](https://github.com/ruxnlabs/guesthouse/blob/6023f7613e50ec57df156c3d44357cf42ac8b499/docs/plugins.md)
 is the whole contract.
 
 - `plugin.toml` asks for `events`, `guest-port` and `guest-install`, declares the serial port `echo`, and
@@ -49,7 +49,7 @@ guesthouse-vm plugins set MACHINE example greeting "Hello from Linux"
 guesthouse-vm plugins logs MACHINE example
 ```
 
-[Updating Guesthouse](../../docs/plugins.md#updating-an-installation) keeps
+[Updating Guesthouse](https://github.com/ruxnlabs/guesthouse/blob/6023f7613e50ec57df156c3d44357cf42ac8b499/docs/plugins.md#updating-an-installation) keeps
 the existing approval for an unchanged package. If you rebuild and replace
 the service, review any new digest before re-enabling the example.
 

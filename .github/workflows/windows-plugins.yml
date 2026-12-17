@@ -2,13 +2,11 @@ name: Windows plugin ZIPs
 on:
   workflow_dispatch:
   push:
-    branches: [main, plugins]
+    branches: [main]
     paths:
       - 'plugins/Windows/**'
       - 'plugins/pack.py'
-      - 'linux/**'
-      - 'shared/**'
-      - 'Cargo.*'
+      - 'plugins/api1/**'
       - '.github/workflows/windows-plugins.yml'
 
 permissions:
@@ -28,11 +26,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libfuse3-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev libfontconfig-dev libwayland-dev libdbus-1-dev libssl-dev unzip
-          toolchain=$(sed -n 's/^ARG RUST_TOOLCHAIN=//p' packaging/Containerfile.window)
+          toolchain=$(git show "$(cat plugins/api1/sdk-revision):packaging/Containerfile.window" | sed -n 's/^ARG RUST_TOOLCHAIN=//p')
           rustup toolchain install "$toolchain" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Build and test plugin archives

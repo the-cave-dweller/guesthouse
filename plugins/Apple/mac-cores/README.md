@@ -1,5 +1,7 @@
 # CPU Sharing for macOS
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 Use this optional companion on an installed macOS machine. Choose **Startup** and **Follow Linux** to let Linux place the Mac's virtual CPUs and give interactive work more room during sustained contention. A Mac with 16 vCPUs still sees 16, even when the host can schedule them across 32 hardware threads. Linux keeps access to those threads.
 
 ## Sharing with Linux
@@ -20,7 +22,7 @@ Select **Startup** before disabling the plugin if you changed placement manually
 
 ## Installation and testing
 
-The companion needs Python 3 on Linux, the [macOS extension](../../../docs/plugins.md#macos-plugins-on-linux) and approval for session events, placement and CPU scheduling on this Mac. It requires neither a guest program nor a network connection. It works independently of Plasma and the display plugin.
+The companion needs Python 3 on Linux, the [macOS extension](https://github.com/the-cave-dweller/guesthouse/blob/723d05502a182a37d01156195412f622e302dfdc/docs/plugins.md#macos-plugins-on-linux) and approval for session events, placement and CPU scheduling on this Mac. It requires neither a guest program nor a network connection. It works independently of Plasma and the display plugin.
 
 From the repository root, build with Python 3.11 or newer and run the tests.
 

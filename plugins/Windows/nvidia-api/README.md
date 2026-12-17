@@ -1,5 +1,7 @@
 # Native NVIDIA API for Windows
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 Choose a shared NVIDIA card for one Windows machine, display its model in Device Manager, report its board IDs or select the driver's own 64-bit NVAPI. Windows keeps the GPU-PV render device and Linux retains access to the card. Every control is optional. The default follows your machine settings.
 
 This ZIP needs the Linux fork with NVIDIA GPU-PV controls version 2, its matching daemon and Windows resources. Check `guesthouse-vm plugins list --json` for `"host_controls":{"nvidia_gpu_pv":2}` before installing. A host missing the field needs its first update. Earlier hosts reject the new manifest and can still use their existing plugins. The ZIP includes no executable, driver or certificate.

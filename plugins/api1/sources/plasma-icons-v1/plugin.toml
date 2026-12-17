@@ -1,0 +1,14 @@
+api = 1
+targets = ["windows"]
+id = "plasma-icons-v1"
+name = "Plasma Icons for Windows (v1)"
+version = "0.1.0"
+description = "Show matching Plasma folder and desktop icons in Windows for the signed-in user. Requires Linux PySide6 and Guesthouse session tools."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "sync_icons"
+kind = "toggle"
+label = "Use Plasma icons in Windows"
+default = false

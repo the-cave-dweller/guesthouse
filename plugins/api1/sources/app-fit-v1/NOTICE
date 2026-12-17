@@ -1,0 +1,4 @@
+Guesthouse plugin for Linux. Adapted from app-fit 0.1.106 for API 1.
+The plugin checks the guest type on connection. License in LICENSE.
+Actions use a choice row. Each action runs only on a live selection change.
+Required viewer, application and folder helpers run as the Linux user.

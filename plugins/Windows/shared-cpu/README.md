@@ -1,5 +1,7 @@
 # PC Workspace for Windows
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 Use this plugin to balance Windows CPU work with Linux activity, check host resources and label devices locally. It works independently of desktop integration. The Linux companion asks for `events` to follow the machine and `move-vcpus` to request a CPU placement. USB actions remain individual Guesthouse controls.
 
 This Linux companion uses the existing Guesthouse CPU placement API. The standard package leaves the vCPU count, memory and saved pinning policy unchanged. It reads the configured count at machine start. A placement change can affect both the guest processors and QEMU's service threads.

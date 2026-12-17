@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Share a Mac's vCPU time through the Linux Guesthouse plugin link."""
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import subprocess
+import time
+
+import sys
+sys.dont_write_bytecode = True
+from machine_info import read as read_machine
+
+# Standalone Linux builds can omit GUESTHOUSE_PROGRAM. Stay with the
+# parent installation instead of finding another install on PATH.
+if not os.environ.get("GUESTHOUSE_PROGRAM"):
+    try:
+        parent = Path("/proc") / str(os.getppid()) / "exe"
+        host_exe = parent.resolve(strict=True)
+        if host_exe.name == "guesthouse-plugin-host" and (host_exe.parent / "guesthouse-vm").is_file():
+            os.environ["GUESTHOUSE_PROGRAM"] = str(host_exe.parent)
+    except OSError:
+        pass
+
+PLUGIN = "mac-cores-v1"
+TARGETS = {"Startup": "all", "Cache only": "vcache", "Other cores": "other"}
+def cpu_count(machine):
+    program = Path(os.environ.get("GUESTHOUSE_PROGRAM", ""))
+    if program.is_absolute() and machine and not machine.startswith("-"):
+        try:
+            count = int(read_machine(program / "guesthouse-vm", machine)["cores"])
+            return count if 0 < count <= 8192 else None
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def physical_target(count, root=Path("/sys/devices/system/cpu")):
+    # Use the full sibling list as a core ID across sockets. Pick a thread
+    # inside our cpuset even when the first sibling is unavailable.
+    groups = {}
+    try:
+        for cpu in sorted(os.sched_getaffinity(0)):
+            siblings = (root / f"cpu{cpu}/topology/core_cpus_list").read_text().strip()
+            if not siblings:
+                return None
+            groups.setdefault(siblings, cpu)
+    except OSError:
+        return None
+    if not count or count > len(groups):
+        return None
+    # Compress consecutive IDs to fit the API's 256-byte CPU list.
+    ranges = []
+    for cpu in groups.values():
+        if ranges and ranges[-1][1] + 1 == cpu:
+            ranges[-1][1] = cpu
+        else:
+            ranges.append([cpu, cpu])
+    target = ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+    return target if len(target) <= 256 else None
+
+
+def run(link, machine):
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    def receive():
+        data = link.recv(65537)
+        if not data or len(data) > 65536:
+            raise EOFError
+        packet = json.loads(data)
+        if not isinstance(packet, dict):
+            raise ValueError
+        return packet
+
+    send("hello", v=1, plugin=PLUGIN)
+    hello = receive()
+    target = hello.get("machine", {})
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != PLUGIN
+            or not machine or target.get("id") != machine or target.get("os") != "macos"
+            or not {"events", "move-vcpus"}.issubset(hello.get("granted", []))):
+        send("status", level="warn", text="Select a macOS guest and allow events and CPU placement.")
+        return
+    options = hello["settings"]
+    send("subscribe", id=1, kinds=["start-finished", "qemu-replaced", "stopping", "stopped"])
+    serial = 1
+    ready = False
+    pending = None
+    next_request = 0
+    while True:
+        now = time.monotonic()
+        wake = None
+        if ready:
+            wake = pending[3] if pending else None
+            if pending and now >= pending[3]:
+                send("status", level="warn", text="CPU request timed out. Check placement.")
+                return
+            # Keep one request in flight. Changing a setting while an answer
+            # is on the way must still reconcile against what the host applied.
+            desired = {"placement": options["placement"]}
+            change = next((k for k, v in desired.items()
+                           if applied[k] != v and rejected.get(k) != v), None)
+            if not pending and change:
+                if now < next_request:
+                    wake = next_request
+                else:
+                    serial += 1
+                    value = desired[change]
+                    to = physical_target(count) if value == "Physical cores" else TARGETS.get(value)
+                    if not to:
+                        rejected[change] = value
+                        continue
+                    send("move-vcpus", id=serial, to=to)
+                    wake = now + 10
+                    pending = serial, change, value, now + 10
+                    next_request = now + 2.5
+            if not pending and not change:
+                failed = [k for k in desired if desired[k] != applied[k]]
+                status = f"CPU placement · {applied['placement']}"
+                if failed:
+                    status += ". Check CPU " + " and ".join(failed) + " settings."
+                if status != last_status:
+                    send("status", level="warn" if failed else "ok", text=status[:200])
+                    last_status = status
+        timeout = None if wake is None else max(0, wake - time.monotonic())
+        if not select.select([link], [], [], timeout)[0]:
+            continue
+        msg = receive()
+        t = msg.get("t")
+        if t == "revoked":
+            return
+        if t == "event":
+            kind = msg.get("kind")
+            if kind in ("stopping", "stopped"):
+                return
+            if kind == "qemu-replaced":
+                ready, pending = False, None
+            elif kind == "start-finished" and not ready:
+                # No pinning request on initial enable. Preserve even a live
+                # placement made outside the plugin until the user asks.
+                applied = {"placement": "Startup"}
+                rejected = {}
+                last_status = None
+                count = cpu_count(machine)
+                ready = True
+        elif t == "settings":
+            updated = msg["settings"]
+            if ready and updated != options:
+                rejected.clear()
+            options = updated
+        elif t == "answer":
+            if msg.get("id") == 1 and msg.get("ok") is not True:
+                return
+            if pending and msg.get("id") == pending[0]:
+                _, key, value, _ = pending
+                pending = None
+                if msg.get("ok") is True:
+                    applied[key] = value
+                    rejected.pop(key, None)
+                else:
+                    rejected[key] = value
+
+
+if __name__ == "__main__":
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as link:
+        link.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        try:
+            run(link, os.environ["GUESTHOUSE_MACHINE"])
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pass

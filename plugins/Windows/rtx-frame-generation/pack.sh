@@ -7,15 +7,7 @@ out=${1:-"$root/target/plugins"}
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 mkdir "$temp/source"
-# Package against the working source tree, including local API changes.
-# Only the built helper, manifest, launcher and license enter the ZIP.
-(
-    cd "$root"
-    git ls-files -z --cached --others --exclude-standard |
-        while IFS= read -r -d '' file; do
-            if [[ -f "$file" || -L "$file" ]]; then printf '%s\0' "$file"; fi
-        done | tar --null --no-recursion -T - -cf -
-) | tar -x -C "$temp/source"
+bash "$root/plugins/api1/extract-sdk.sh" "$temp/source"
 install -Dm644 "$here/rtx_settings.rs" "$temp/source/linux/app-core/examples/rtx_settings.rs"
 install -m644 "$here/settings.ps1" "$temp/source/linux/app-core/examples/"
 (

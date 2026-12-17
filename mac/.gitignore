@@ -1,4 +1,0 @@
-# The core's XCFramework, Xcode's derived data and the app.
-build/
-# Made by `xcodegen generate` from project.yml.
-Guesthouse.xcodeproj/

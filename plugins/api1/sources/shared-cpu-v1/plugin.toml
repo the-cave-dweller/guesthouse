@@ -1,0 +1,43 @@
+api = 1
+targets = ["windows"]
+id = "shared-cpu-v1"
+name = "Windows CPU Placement (v1)"
+description = "CPU placement, cache preference, Linux memory availability and local labels. Uses configured vCPUs. No RAM resizing or USB device picker."
+version = "0.2.9"
+run = "bin/host"
+capabilities = ["events", "move-vcpus"]
+
+[[setting]]
+key = "placement"
+kind = "choice"
+label = "CPU placement while running"
+choices = ["Startup", "Balanced", "Physical cores", "Prefer 3D V-Cache", "Cache only", "Other cores"]
+default = "Startup"
+
+[[setting]]
+key = "games"
+kind = "text"
+label = "Windows games (.exe, comma separated)"
+longest = 1000
+default = ""
+
+[[setting]]
+key = "gpu_label"
+kind = "text"
+label = "GPU label in Guesthouse"
+longest = 40
+default = ""
+
+[[setting]]
+key = "screen_label"
+kind = "text"
+label = "Virtual monitor label in Guesthouse"
+longest = 40
+default = ""
+
+[[setting]]
+key = "action"
+kind = "choice"
+label = "Run once · Ready to repeat"
+choices = ["Ready", "Check setup"]
+default = "Ready"

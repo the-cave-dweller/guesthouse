@@ -1,0 +1,2 @@
+Guesthouse plugin for Linux. Adapted from mac-cores 0.1.1 for API 1.
+The plugin checks the guest type on connection. License in LICENSE.

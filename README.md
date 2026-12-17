@@ -1,117 +1,26 @@
-<div align="center">
+# Plugins for Guesthouse on Linux
 
-<img src="site/public/icon.svg" width="96" alt="Guesthouse">
+This catalog ships optional plugins for Windows and macOS guests. Get the Linux app from [Guesthouse](https://github.com/ruxnlabs/guesthouse). Choose a build that includes the [Plugins tab and API 1](https://github.com/ruxnlabs/guesthouse/blob/6023f7613e50ec57df156c3d44357cf42ac8b499/docs/plugins.md).
 
-# Guesthouse Plugin Fork
+[Get and install a ZIP](plugins/GUIDE.md) · [Build from source](plugins/BUILD.md) · [Write a plugin](plugins/README.md)
 
-[Use plugins](plugins/GUIDE.md) · [Create a plugin](plugins/README.md#make-your-first-plugin) · [Plugin API](docs/plugins.md) · [Build the fork](plugins/BUILD.md)
+## Packages
 
-[Windows guests](plugins/Windows/) · [macOS guests](plugins/Apple/) · [Compatibility](plugins/GUIDE.md#find-a-plugin-for-your-machine) · [Troubleshooting](plugins/GUIDE.md#troubleshoot-a-plugin)
+| Guest | ZIP | Purpose |
+|---|---|---|
+| Windows | [app-fit-v1](plugins/api1/sources/app-fit-v1/) | Use Windows apps in Plasma with the App Windows viewer. |
+| Windows | [plasma-icons-v1](plugins/api1/sources/plasma-icons-v1/) | Synchronize supported icons for the signed-in account. |
+| Windows | [work-apps-v1](plugins/api1/sources/work-apps-v1/) | Choose and launch startup apps. |
+| Windows | [session-status-v1](plugins/api1/sources/session-status-v1/) | Check session status. |
+| Windows | [rtx-frame-generation-v1](plugins/api1/sources/rtx-frame-generation-v1/) | Request or restore a frame generation setting. Check the result in the game. |
+| Windows | [shared-cpu-v1](plugins/api1/sources/shared-cpu-v1/) | Place vCPUs and check memory headroom. Both earlier CPU packages use this ZIP. |
+| Windows | [spatial-game-depth](plugins/Windows/spatial-game-depth/) | Apply game and video profiles with SpatialHub. See its separate runtime requirements. |
+| macOS | [mac-cores-v1](plugins/api1/sources/mac-cores-v1/) | Choose a CPU placement policy. |
 
-This fork adds an optional plugin catalog on Linux. Get the [Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases) or build this fork's main branch. See the [installation instructions](plugins/GUIDE.md#install-the-linux-preview). The Guesthouse downloads, checks and releases linked below belong to the upstream project.
+The seven adapted packages have been checked with isolated profiles and simulated events. The spatial profile package has a separate installation check. These checks do not cover every desktop, game or device.
 
-**Share one GPU across your host and every virtual machine.**
+## Earlier experiments
 
-Windows, Ubuntu, Android, and macOS guests running real 3D, compute, and hardware video on your primary graphics card, without VFIO passthrough, dummy plugs, or losing your desktop display.
+The catalog retains the [Windows](plugins/Windows/) and [macOS](plugins/Apple/) sources for reference and native helper builds. The API 1 packages omit dynamic memory changes, automatic scheduling priority, virtual camera and microphone devices, a macOS boot resolution override and the NVIDIA adapter overrides. Repacking the old manifests cannot add those host features.
 
-[Website](https://guesthouse.ruxn.com) · [Packages](https://pkg.ruxn.com) · [Download](https://guesthouse.ruxn.com/#download) · [Card Support](docs/card-support.md) · [Architecture](ARCHITECTURE.md) · [Enterprise](https://ruxn.com/enterprise/) · [Discord](https://discord.gg/rN3VARayZV) · [Plugins](plugins/README.md)
-
-[![Checks](https://img.shields.io/github/actions/workflow/status/ruxnlabs/guesthouse/checks.yml?branch=main&style=flat-square&label=checks)](https://github.com/ruxnlabs/guesthouse/actions/workflows/checks.yml)
-[![Release](https://img.shields.io/github/v/release/ruxnlabs/guesthouse?style=flat-square&label=linux&color=2ea043)](https://github.com/ruxnlabs/guesthouse/releases/latest)
-[![Licence](https://img.shields.io/github/license/ruxnlabs/guesthouse?style=flat-square&color=555)](LICENSE)
-
-<br>
-
-<img src="site/public/shots/mac-windows-screen.jpg" alt="Windows 11 ARM running inside Guesthouse on Apple silicon at 2x Retina DPI" width="100%">
-
-<sub>Windows 11 ARM running inside Guesthouse's floating-pill Metal viewer on Apple silicon at 2x Retina DPI (`ruxnwddm` + Kosmodrom).</sub>
-
-</div>
-
-<br>
-
-| | |
-|:---:|:---:|
-| <img src="site/public/shots/mac-app-hardware.jpg" alt="Guesthouse macOS GPUI app managing Windows 11 on ARM"> | <img src="site/public/shots/superposition-running.jpg" alt="Unigine Superposition benchmarking at 122 FPS inside a Windows VM on Linux"> |
-| **Apple silicon host** · Native macOS GPUI app, Retina scaling, per-VM controls | **Linux host** · Unigine Superposition at 122 FPS in a Windows VM |
-| <img src="site/public/shots/nvidia-smi-in-ubuntu.jpg" alt="nvidia-smi and CUDA inside an Ubuntu guest"> | <img src="site/public/shots/windows-guest-gpu.jpg" alt="RTX 5090 partitioned inside a Windows 11 guest on a Windows host"> |
-| **Ubuntu guests** · `nvidia-smi`, CUDA, and Vulkan via `nvfwd` | **Windows 11 host** · RTX 5090 shared via Virtual Machine Platform |
-
-> [!NOTE]
-> **Early days.** Linux 0.20.1 is out, Windows 0.17.0 is a preview, and macOS has signed nightlies. NVIDIA and AMD cards are stable, Intel Arc is experimental, and Android / macOS guests on Linux are previews ([Android](docs/android.md), [macOS](docs/macos.md)). Tested GPUs and known limits live in [docs/card-support.md](docs/card-support.md).
-
-## Install
-
-### Linux &amp; macOS (universal installer)
-
-```sh
-curl -fsSL https://pkg.ruxn.com/install.sh | sh
-```
-
-The script detects Linux or macOS automatically. Specify a platform explicitly with `--os=linux` (`--linux`) or `--os=macos` (`--macos`), or inspect the plan without changing files using `--dry-run`:
-
-```sh
-curl -fsSL https://pkg.ruxn.com/install.sh | sh -s -- --os=linux --dry-run
-curl -fsSL https://pkg.ruxn.com/install.sh | sh -s -- --os=macos --dry-run
-```
-
-### Linux native packages (`pkg.ruxn.com`)
-
-- **Signed distro repositories** for Debian 13 / Ubuntu 24.04+ (`apt`), Fedora (`dnf`), Arch (`pacman`), and Proxmox VE are published at **[pkg.ruxn.com](https://pkg.ruxn.com)** ([setup instructions](docs/install.md#packages)).
-- Prefer a single portable file? Download the GUI AppImage from [releases](https://github.com/ruxnlabs/guesthouse/releases/latest) or read [docs/install.md](docs/install.md) for what `install.sh` touches.
-- NixOS users can use the [flake](docs/nixos.md); headless and CLI-only setups use `guesthouse-vm` ([docs/headless.md](docs/headless.md)).
-
-### Windows 11 (Home or Pro, x64)
-
-- Grab the installer at [guesthouse.ruxn.com/#download](https://guesthouse.ruxn.com/#download) (requires Virtual Machine Platform; no Hyper-V Pro license needed). See [docs/windows-host.md](docs/windows-host.md).
-
-### macOS (Apple silicon Nightly Preview)
-
-- Install via `curl -fsSL https://pkg.ruxn.com/install.sh | sh -s -- --os=macos` or download the signed and notarized nightly `.dmg` at [guesthouse.ruxn.com/#download](https://guesthouse.ruxn.com/#download).
-- Requires Apple silicon and macOS 27. Windows and Linux guest driver packages are fetched automatically during install.
-- The guest's GPU is Kosmodrom, which runs the guest's work on Metal 4. See [docs/mac-host.md](docs/mac-host.md).
-
-## What Guesthouse does
-
-- **Direct GPU sharing, no API translation overhead on Linux/Windows hosts.** Linux hosts speak Hyper-V GPU-PV over VMBus (`dxgkrnl`) so Windows guests load the stock NVIDIA, AMD, or Intel driver. Windows hosts partition the card through HCS / Virtual Machine Platform.
-- **Zero-copy frame paths.** Local displays stay in GPU memory (DMA-BUF on Linux, DXGI on Windows, IOSurface on macOS) up to 4K, HDR, and high refresh rates.
-- **Hardware video &amp; compute.** NVENC, NVDEC, CUDA (`nvfwd`) and OpenCL on NVIDIA, and AMD's hardware decoders and encoders on Radeon.
-- **Portability &amp; isolation.** Snapshots, auto-snapshots before driver upgrades, instant clones, throwaway VMs, and portable machine exports ([docs/copies.md](docs/copies.md)). On Linux, QEMU and the GPU daemon run sandboxed under Landlock and seccomp ([docs/security.md](docs/security.md)).
-- **Remote access &amp; desktop integration.** LAN streaming with hardware video encode via [remoteman](https://remoteman.ruxn.com) ([docs/remote-view.md](docs/remote-view.md)), drag-and-drop file transfer, shared folders, and Wayland app windows ([docs/app-windows.md](docs/app-windows.md)).
-
-## Building from source
-
-See the [Linux build guide](plugins/BUILD.md) for the plugin host, ZIP packages, optional Virtual USB build and installation tests. The workspace requires Rust 1.100 or later. A GPU is optional for compilation and unit tests.
-
-- **Linux** (Rust 1.100+, GPUI for the app, pure-Rust Wayland/X11/Vulkan without GTK for the screen, patched QEMU in `qemu/` to run VMs):
-  ```sh
-  cargo test --locked --workspace
-  cargo build --locked -p guesthouse-app-core --bins -p guesthouse-daemon -p guesthouse-screen
-  cargo run --locked -p guesthouse-app
-  ```
-- **Windows 11** (Rust 1.100+, MSVC build tools):
-  ```powershell
-  cargo test
-  cargo build --release -p guesthouse-service -p guesthouse-host-windows
-  ```
-- **macOS** (Rust + Xcode 27): `cargo test -p guesthouse-host-mac` and `sh mac/build.sh` (see [docs/mac-host.md](docs/mac-host.md)).
-
-More architecture notes in [ARCHITECTURE.md](ARCHITECTURE.md) and contributor workflow in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Support &amp; bug reports
-
-Open **Show Log → Send Report** inside the app (or run `guesthouse-report` from a terminal; [what a report includes](docs/reporting.md)), file bugs in [GitHub Issues](https://github.com/ruxnlabs/guesthouse/issues), or drop into [Discord](https://discord.gg/rN3VARayZV).
-
-## Bring your own
-
-No proprietary NVIDIA, AMD, Intel, or Microsoft binaries live in this repository. You bring your own OS images and vendor GPU drivers. See [THIRD-PARTY.md](THIRD-PARTY.md) for bundled components. macOS guests run Apple's OS under Apple's license; Android images are built from LineageOS, not Google Android.
-
-## Commercial support
-
-Teams running Guesthouse on workstations, CI runners or GPU servers can arrange paid pilots, support contracts, custom engineering and commercial licensing through [RUXN LLC Enterprise](https://ruxn.com/enterprise/). Reach us at [x@ruxn.com](mailto:x@ruxn.com).
-
-## Licence
-
-Copyright (C) 2026 RUXN LLC and contributors. Released under [GPL-2.0-or-later](LICENSE) (including the QEMU patches), except where noted in [THIRD-PARTY.md](THIRD-PARTY.md).
-
-<sub>NVIDIA, GeForce, and CUDA are trademarks of NVIDIA Corporation. AMD and Radeon are trademarks of Advanced Micro Devices, Inc. Intel and Arc are trademarks of Intel Corporation. Microsoft, Windows, and Direct3D are trademarks of the Microsoft group of companies. Apple and macOS are trademarks of Apple Inc. Google, Android, and Google Play are trademarks of Google LLC. LineageOS is a trademark of LineageOS. Ubuntu is a trademark of Canonical Ltd. Linux is the registered trademark of Linus Torvalds. Vulkan and OpenGL ES are trademarks of the Khronos Group Inc. Guesthouse is a RUXN LLC project and is not made, endorsed, or supported by any of those organizations.</sub>
+See [LICENSE](LICENSE) and each plugin’s own license and notices.

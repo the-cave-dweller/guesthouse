@@ -1,5 +1,7 @@
 # Display Resolution for macOS
 
+> Historical preview host notes. For current packages and supported features see the [catalog](../../../README.md).
+
 Choose a screen size for an installed macOS guest on the Linux version of Guesthouse Plugin Fork. Each VM keeps its own choice. The plugin contains settings only. It starts no program and installs nothing inside macOS.
 
 ## Install
