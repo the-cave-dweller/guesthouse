@@ -45,6 +45,9 @@ pub struct Manifest {
     /// Loaded only from the package, outside the API 1 manifest format.
     #[serde(skip)]
     pub requirements: Vec<crate::Requirement>,
+    /// Private dependency directories found during package review. Never supplied by the manifest.
+    #[serde(skip)]
+    pub components: Vec<String>,
     /// Optional guest family for plugins without a system-specific payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::GuestSystem>,

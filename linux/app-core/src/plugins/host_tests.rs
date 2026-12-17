@@ -79,14 +79,14 @@ fn a_program_the_user_starts_says_hello_and_hears_what_it_subscribed_to() {
     let mut host = Host::new(&context, machine);
     assert!(host.serves_any());
     assert_eq!(read_state(&context.notes_folder(None)).plugins["watcher"].state, RunState::Waiting);
-    // As the start leaves it for a plugin whose payload the guest has.
+    // A previous start may have left a key for a component this version no longer has.
     fs::write(crate::plugins::key_file(&context.notes_folder(None), "watcher"), "0123abcd\n").unwrap();
     let plugin = connect(&context, "watcher");
     plugin.send(&plugin_hello_packet("watcher"), &[]).unwrap();
     let GuesthouseMessage::Hello(hello) = heard(&mut host, &plugin) else { panic!("no hello") };
     assert_eq!((hello.machine.id.as_str(), hello.machine.os.as_str()), ("win", "windows"));
     assert_eq!(hello.granted, ["events"]);
-    assert_eq!(hello.key.as_deref(), Some("0123abcd"));
+    assert_eq!(hello.key, None);
     assert!(read_state(&context.notes_folder(None)).plugins["watcher"].connected);
 
     let bogus = Request::Subscribe { kinds: vec!["start-finished".into(), "bogus".into()] };
@@ -369,7 +369,7 @@ fn a_guest_port_is_the_port_qemu_picked_or_the_connection_to_its_socket() {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
     plugin.send(&Request::GuestPort { name: "control".into() }.packet(4), &[]).unwrap();
     let (answer, mut fds) = answered(&mut host, &plugin);
-    assert_eq!((answer.ok, answer.fds, fds.len()), (true, 1, 1));
+    assert_eq!((answer.ok, answer.resources, fds.len()), (true, 1, 1));
     let mut port = std::os::unix::net::UnixStream::from(fds.remove(0));
     port.write_all(b"hello guest").unwrap();
     drop(port);
@@ -450,7 +450,7 @@ fn one_plugin_at_a_time_watches_the_screen_on_a_machine_that_serves_it_a_mirror(
     let daemon = Listener::bind(&context.run_folder(None).join("mirror.sock")).unwrap();
     first.send(&Request::WatchScreen.packet(2), &[]).unwrap();
     let (answer, mut fds) = answered(&mut host, &first);
-    assert_eq!((answer.ok, answer.fds, fds.len()), (true, 1, 1));
+    assert_eq!((answer.ok, answer.resources, fds.len()), (true, 1, 1));
     let mirror = std::os::unix::net::UnixDatagram::from(fds.remove(0));
     mirror.send(b"GHFR").unwrap();
     let (_, there) = daemon.accept().unwrap().expect("the host connected to the mirror");

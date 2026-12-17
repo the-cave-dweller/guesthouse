@@ -17,11 +17,11 @@ use super::super::payloads::read_key;
 use super::super::ports::{NEXT_START, left_out, loopback_port, open_serial, plan, started_ports};
 use super::super::state::Said;
 use super::{Host, Link, Served};
-use guesthouse_plugins_core::PortKind;
 use guesthouse_plugins_core::link::{
     Answer, EventKind, Hello, LinkProblem, Machine as LinkMachine, PluginMessage, Request,
     parse_plugin_packet,
 };
+use guesthouse_plugins_core::{Capability, PortKind};
 use rustix::process::{Pid, getpgid};
 use std::collections::BTreeSet;
 use std::os::fd::AsFd;
@@ -130,7 +130,9 @@ impl Host<'_> {
             granted: served.run.granted.iter().map(|capability| capability.word().to_owned()).collect(),
             settings: served.run.settings.clone(),
             // A reused slot can still have a Windows payload key from an earlier start.
-            key: if self.machine.kind == crate::machine::Kind::Windows {
+            key: if self.machine.kind == crate::machine::Kind::Windows
+                && served.run.granted.contains(&Capability::GuestInstall)
+            {
                 read_key(&self.notes, id)
             } else {
                 None
@@ -258,7 +260,7 @@ impl Host<'_> {
             },
             _ => match open_serial(self.context, &self.machine, mine) {
                 Ok(fd) => {
-                    let answer = Answer { fds: 1, ..Answer::done(asked) };
+                    let answer = Answer { resources: 1, ..Answer::done(asked) };
                     self.send_with(id, &answer.packet(), &[fd.as_fd()]);
                 }
                 Err(said) => self.send(id, &Answer::refused(asked, said).packet()),

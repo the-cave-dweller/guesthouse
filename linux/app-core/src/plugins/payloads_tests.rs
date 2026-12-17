@@ -213,3 +213,21 @@ fn a_plugin_that_waits_for_a_yes_keeps_what_the_guest_has() {
     assert!(guest.files.files.lock().unwrap().is_empty());
     assert!(read_key(&context.notes_folder(None), "echo").is_some());
 }
+
+#[test]
+fn a_host_only_plugin_does_not_contact_the_guest() {
+    let scratch = Scratch::new();
+    let context = scratch_context(&scratch);
+    let machine = machine(&scratch, &context, false);
+    let host = guesthouse_plugins_core::Manifest::parse(
+        "api=1\nid='listen'\nname='Listen'\nversion='1.0.0'\nrun='external'\ncapabilities=['events']",
+    )
+    .unwrap();
+    let mut records = MachinePlugins::default();
+    records.agree(&host, "host hash");
+    records.write(&machine.folder(&context)).unwrap();
+    let told = keep_payloads(&context, &machine, &context.notes_folder(None), &|_, _| {
+        panic!("host-only plugin contacted Windows")
+    });
+    assert!(told.is_empty());
+}

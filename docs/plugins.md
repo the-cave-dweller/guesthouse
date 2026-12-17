@@ -26,6 +26,34 @@ This fork runs plugins on the Linux host for machines it starts itself. The Prox
 and libvirt hooks only start the daemon. The test suite uses stand-ins for QEMU,
 the guest agent and the desktop. Verify driver behavior separately on the target guest.
 
+## Choosing a host
+
+The default branch includes the full catalog and the Linux host extensions below. For a plugin intended for multiple builds, start with the smallest interface that does the job.
+
+| Build | What it provides |
+| --- | --- |
+| [Core API and Linux runtime](https://github.com/the-cave-dweller/guesthouse/tree/review/plugins-core-v1/docs/plugins.md) | Strict API 1, ZIP review, per-machine consent, link v1, settings, the Linux CLI and Plugins tab, diagnostics and a single example. Its six permissions are `events`, `watch-screen`, `guest-port`, `move-vcpus`, `usb-devices` and `show-screen`. |
+| [Windows provisioning](https://github.com/the-cave-dweller/guesthouse/tree/review/plugins-guest-install/docs/plugins.md) | The same interface plus `guest-install` for an approved Windows payload. |
+| Full fork on `main` | Both layers plus the catalog, guest targeting, optional Linux controls, scheduling, memory, paired virtual media and additional settings. |
+
+A Windows or macOS **guest** can run under a Linux host. The Plugins tab is currently available only on Linux hosts. A shared link version does not imply that every host understands every manifest extension. Omit optional fields the target parser does not support. Keep your application protocol in your own program and use a declared guest port when it needs to talk to a guest helper.
+
+## Private components
+
+A Linux program can use helpers, libraries, language runtimes and data from its own `components/NAME/` directory. This is a package layout, with no new manifest key or permission. The [packer](../plugins/README.md#bundle-private-dependencies) accepts a file or an entire build directory for each name. Use lowercase plugin-style IDs. Names are discovered from the package so the review screen can show them before enabling the plugin.
+
+The Linux runtime starts the declared program in the installed plugin directory and sets `GUESTHOUSE_PLUGIN_COMPONENTS` to its `components` path. A companion targeting earlier hosts can resolve that path relative to its startup directory. It chooses the helpers it needs. Guesthouse never adds those directories to its own library or executable search path. Components run with the same user privileges as the plugin. Keep mutable data under `GUESTHOUSE_PLUGIN_STATE`.
+
+A Windows payload can include private files in `guest/windows/components/NAME/`. List their paths relative to `guest/windows/` in `[guest.windows.sha256]` along with the service, session program or installer. Use `guest-install` and increment the Windows payload version when its contents change. Resolve DLLs from the approved installation directory in the guest. The Linux environment variable belongs to the host program only.
+
+The consent digest covers file names, executable bits and contents across the package. A change to one dependency requires fresh approval on each machine. Removing the package removes its private copy of those files. Guest-side cleanup follows the normal Windows removal lifecycle. The optional [paired QEMU](../qemu/README.md#pair-a-virtual-usb-zip-with-a-release) remains subject to release-specific checks. Bundling a helper grants no authority to replace the VM engine.
+
+## Diagnostics
+
+The Linux report includes `enabled_plugins` in the summary and proposed issue text for the selected machine. When the count is positive, `machine/enabled-plugins.txt` lists the IDs and approved versions. This is the saved configuration, even for a stopped machine. A plugin may be waiting for a new approval or a restart. The inventory omits settings, keys, logs, file paths and hashes. An unreadable record is reported as missing data.
+
+To inspect an archive locally, run `guesthouse-report --machine NAME --kind other --description "Plugin check" --save-only`.
+
 ## What a plugin is
 
 Each package contains `plugin.toml`, any host program it declares and, when needed,
@@ -249,12 +277,9 @@ program that outlives a machine connects again when it starts.
 
 ## The link
 
-The plugin's socket is a unix socket of type `SOCK_SEQPACKET`, in a folder only your user can open.
-Each message is one packet holding one JSON object, at most 64 KiB, with `t` naming its type. A file
-descriptor that comes with an answer comes in the same packet, by `SCM_RIGHTS`. A plugin never sends
-one; any that comes is closed. `shared/plugins` has the Rust for both sides, and its golden files in
-`shared/plugins/tests/golden` hold every message's bytes. A plugin doesn't need that crate: the example
-speaks the link with Python's own library.
+Link v1 exchanges one JSON object per message, up to 64 KiB, with `t` naming its type. Both peers send `v = 1` in the hello. In the shared Rust codec, `Answer.resources` is the number of resources associated with that answer. Its v1 JSON field remains `fds`. Use `parse_delivery` with the adapter's owned resources to check the count and reject unexpected attachments. A refusal carries no resources. A plugin never sends resources to Guesthouse.
+
+On Linux, each message travels in one Unix `SOCK_SEQPACKET` packet and attached resources arrive by `SCM_RIGHTS`. Other hosts can implement a named-pipe or Unix-socket adapter while preserving peer authentication, message boundaries, the size limit and the association between resources and answers. Return a refusal for an operation the transport cannot provide. Never send raw handle values as JSON. The fixtures in `shared/plugins/tests/golden` specify the v1 bytes for every adapter.
 
 Only your user may connect, as the kernel says of the peer. For a plugin whose program Guesthouse
 started, only a process in that program's process group may connect, so no other program takes a

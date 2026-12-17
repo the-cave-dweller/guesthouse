@@ -12,6 +12,10 @@ These instructions target the **Linux x86-64 host** with **Windows and macOS gue
 | Package both macOS guest ZIPs | Use Git, Bash and Python 3.11 or newer on Linux. No VM or compiler is needed. |
 | Distribute a Linux build with optional camera and microphone sharing | Build the base payload, pair the second QEMU and then package the release. |
 
+## Which build to test
+
+Use `main` for the full catalog and [modular packaging](README.md#bundle-private-dependencies). The [API guide](../docs/plugins.md#choosing-a-host) lists the interfaces in each review branch. For a local packaging check, run `python3 -B plugins/tests/test_components.py`. On Linux with a C compiler it also loads two different private libraries with the same filename. The [paired QEMU test](../qemu/README.md#pair-a-virtual-usb-zip-with-a-release) requires the matching release directory and ZIP. It runs without booting a guest.
+
 ## Get the matching source
 
 Use Bash on Linux and a fresh directory. Use the release tag to reproduce the download or use the main branch for the current catalog. The ZIP and release packers read committed files. Commit your own changes locally before packaging.

@@ -117,7 +117,7 @@ pub fn open(path: &Path) -> Result<Package> {
         return Err(Failure::new("Include just one plugin folder per ZIP."));
     }
     let mut manifest = Manifest::parse(&fs::read_to_string(file)?)?;
-    manifest.read_requirements(&folder)?;
+    manifest.read_package_metadata(&folder)?;
     if let Run::Program(program) = manifest.run() {
         let executable = folder.join(program);
         if !executable.is_file() {

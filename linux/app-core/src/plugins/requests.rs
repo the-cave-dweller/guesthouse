@@ -117,7 +117,7 @@ impl Host<'_> {
                 return self.send(id, &Answer::refused(asked, said).packet());
             }
         };
-        let answer = Answer { fds: 1, ..Answer::done(asked) };
+        let answer = Answer { resources: 1, ..Answer::done(asked) };
         self.send_with(id, &answer.packet(), &[mirror.as_fd()]);
         let Some(link) = self.plugins.get_mut(id).and_then(|served| served.link.as_mut()) else { return };
         link.watches_screen = true;

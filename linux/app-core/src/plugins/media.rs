@@ -124,9 +124,11 @@ impl Host<'_> {
 
     pub(super) fn open_media(&mut self, id: &str, asked: u64, kind: MediaKind, name: &str, serial: &str) {
         match self.connect_media(id, kind, name, serial) {
-            Ok(socket) => {
-                self.send_with(id, &Answer { fds: 1, ..Answer::done(asked) }.packet(), &[socket.as_fd()])
-            }
+            Ok(socket) => self.send_with(
+                id,
+                &Answer { resources: 1, ..Answer::done(asked) }.packet(),
+                &[socket.as_fd()],
+            ),
             Err(message) => self.send(id, &Answer::refused(asked, message).packet()),
         }
     }

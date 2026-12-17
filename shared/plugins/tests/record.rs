@@ -195,3 +195,20 @@ fn uninstall_keeps_values_by_id_but_never_reuses_a_grant() {
     assert!(restored.saved_settings.is_empty());
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn switching_to_a_host_only_update_keeps_pending_guest_cleanup() {
+    let guest = manifest("payload-only");
+    let mut host = manifest("echo");
+    host.id.clone_from(&guest.id);
+    let mut machine = MachinePlugins::default();
+    machine.agree(&guest, "a");
+    machine.agree(&host, "b");
+    assert_eq!(machine.remove_from_guest, [guest.id.as_str()]);
+    machine.take_off(&host);
+    assert_eq!(machine.remove_from_guest, [guest.id.as_str()]);
+    machine.agree(&guest, "c");
+    assert!(machine.remove_from_guest.is_empty());
+    machine.take_off(&host);
+    assert_eq!(machine.remove_from_guest, [guest.id.as_str()]);
+}

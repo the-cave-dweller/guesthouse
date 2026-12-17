@@ -54,7 +54,7 @@ fn guesthouse_messages() -> Vec<(&'static str, Vec<u8>, GuesthouseMessage)> {
     }];
     let answers = [
         Answer::done(1),
-        Answer { fds: 1, ..Answer::done(2) },
+        Answer { resources: 1, ..Answer::done(2) },
         Answer { port: Some(40123), ..Answer::done(3) },
         Answer { devices: Some(devices), ..Answer::done(5) },
         Answer::refused(4, "The plugin wasn't granted move-vcpus."),
@@ -225,4 +225,26 @@ fn media_messages_are_typed_and_cannot_name_a_usb_bus_or_path() {
     ] {
         assert!(parse_plugin_packet(bad.as_bytes()).is_err());
     }
+}
+
+#[test]
+fn deliveries_preserve_v1_bytes_and_bind_resources_to_one_answer() {
+    let reply = Answer { resources: 1, ..Answer::done(7) };
+    assert_eq!(reply.packet(), br#"{"fds":1,"id":7,"ok":true,"t":"answer"}"#);
+    let (message, handles) = parse_delivery(&reply.packet(), vec!["test endpoint"]).unwrap();
+    assert_eq!(message, GuesthouseMessage::Answer(reply.clone()));
+    assert_eq!(handles, ["test endpoint"]);
+    assert!(parse_delivery::<u8>(&reply.packet(), vec![]).is_err());
+    assert!(parse_delivery(&reply.packet(), vec![1, 2]).is_err());
+    let denied = Answer { resources: 1, ..Answer::refused(7, "unavailable") };
+    assert!(parse_delivery(&denied.packet(), vec![1]).is_err());
+    assert!(parse_delivery(&settings_packet(&settings()), vec![1]).is_err());
+    assert!(parse_delivery::<u8>(&Answer::done(8).packet(), vec![]).is_ok());
+}
+
+#[test]
+fn unknown_optional_fields_do_not_change_existing_request_semantics() {
+    let extended = br#"{"t":"answer","id":45,"ok":true,"future":{"flag":true}}"#;
+    let (message, _) = parse_delivery::<()>(extended, vec![]).unwrap();
+    assert_eq!(message, GuesthouseMessage::Answer(Answer::done(45)));
 }

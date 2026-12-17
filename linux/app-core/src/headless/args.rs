@@ -614,7 +614,7 @@ fn parse_plugins(rest: &[String]) -> std::result::Result<Command<'_>, Problem> {
         ["logs", machine, plugin] if !json && !yes => PluginsChange::Logs { machine, plugin },
         _ => {
             return Err(mistake(
-                "plugins needs list [MACHINE] [--json], install FOLDER, enable MACHINE PLUGIN [--yes --sha256 HASH], disable \
+                "plugins needs list [MACHINE] [--json], install ZIP_OR_FOLDER, enable MACHINE PLUGIN [--yes --sha256 HASH], disable \
                  MACHINE PLUGIN, set MACHINE PLUGIN KEY VALUE, reset MACHINE PLUGIN [--yes], remove PLUGIN [--yes], or logs MACHINE PLUGIN.",
             ));
         }

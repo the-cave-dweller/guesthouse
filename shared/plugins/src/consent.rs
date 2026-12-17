@@ -30,6 +30,14 @@ pub fn sentences(manifest: &Manifest) -> Vec<String> {
         ),
         Run::Nothing => said.push("It has no program on this PC.".to_owned()),
     }
+    if !manifest.components.is_empty() {
+        let names = &manifest.components;
+        let count = names.len();
+        let listed = and_list(&names[..count.min(8)]);
+        let more = if count > 8 { format!(" plus {} more", count - 8) } else { String::new() };
+        let noun = if count == 1 { "component" } else { "components" };
+        said.push(format!("The package includes {count} private {noun} ({listed}{more})."));
+    }
     if manifest.run() != Run::Nothing {
         said.push(
             "What you allow here is what Guesthouse hands it. It doesn't limit what its program can do on \

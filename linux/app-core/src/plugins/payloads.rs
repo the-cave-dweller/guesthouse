@@ -93,10 +93,9 @@ pub fn planned_payloads(context: &Context, machine: &Machine) -> Vec<PlannedPayl
     record.plugins.iter().filter(|(_, kept)| granted(kept)).filter_map(planned).collect()
 }
 
-/// Whether a start asks the guest about payloads: a machine has had a plugin, or has a payload still
-/// to take out. One that never had a plugin isn't asked.
+/// Contact the guest only for current or previous Windows provisioning grants.
 pub fn touches_guest(record: &MachinePlugins) -> bool {
-    !record.plugins.is_empty() || !record.remove_from_guest.is_empty()
+    !record.remove_from_guest.is_empty() || record.plugins.values().any(Agreed::had_payload)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -285,7 +284,7 @@ pub fn keep_payloads(
     notes: &Path,
     ask: &dyn Fn(&str, u64) -> String,
 ) -> Vec<String> {
-    if !touches_guest(&MachinePlugins::read(&machine.folder(context))) {
+    if !machine.has_gpu() || !touches_guest(&MachinePlugins::read(&machine.folder(context))) {
         return Vec::new();
     }
     clear_keys(notes);

@@ -124,6 +124,17 @@ impl Guest {
     fn run(&self, before: &str, asked: &str) -> Said {
         let Some(shell) = shell() else { panic!("no shell") };
         let script = fs::read_to_string(guest_script("plugin-payload.ps1")).unwrap();
+        // Get-Acl above supplies the Windows security descriptors. On Unix
+        // the .NET constructor for the directory ACL is unavailable. Stand
+        // in only for creation, retaining both root and ownership checks.
+        #[cfg(not(windows))]
+        let script = {
+            let begin = script.find("$made = [Security.AccessControl.DirectorySecurity]::new()").unwrap();
+            let end = script[begin..].find("if (-not (Test-Root $Root $Rules))").unwrap() + begin;
+            let mut patched = script;
+            patched.replace_range(begin..end, "[void][IO.Directory]::CreateDirectory($Root)\n        ");
+            patched
+        };
         run(
             shell,
             &format!(

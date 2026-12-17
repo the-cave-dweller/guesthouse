@@ -45,6 +45,29 @@ my-status/
 
 You can also run `python3 plugins/pack.py my-status my-status.zip` with Python 3.11 or newer. This checks the package layout and Windows file hashes. It never compiles source files. Ship programs ready to run. ZIPs may place the files directly at the root or under one folder. The limit is 4,096 files and 512 MiB unpacked.
 
+## Bundle private dependencies
+
+Use the current fork's packer to assemble a release from separate builds. The source folders stay unchanged. For example, a reusable codec can contain `bin/convert`, `lib/libcodec.so.1` and its license.
+
+```sh
+python3 -B plugins/pack.py my-status my-status.zip \
+  --component codec=build/codec \
+  --component labels=assets/labels.json
+```
+
+The first option copies the directory contents to `components/codec/`. The second adds `components/labels/labels.json`. Repeat the option for more dependencies. Each name must be unique, 2 to 40 characters, start with a lowercase letter and use lowercase letters, digits or hyphens, ending with a letter or digit. A file manager can produce the same layout. Use regular files, preserve executable bits on helpers and include each component's license. Keep the ZIP outside all input folders.
+
+A host program can invoke a private helper even on an earlier API 1 build. Resolve its location before changing directories.
+
+```sh
+components=${GUESTHOUSE_PLUGIN_COMPONENTS:-"$PWD/components"}
+"$components/codec/bin/convert" "$components/labels/labels.json"
+```
+
+Link a native Linux helper with `-Wl,-rpath,'$ORIGIN/../lib'` to load its own adjacent libraries. Package the real file under the name the loader expects. Symlinks are rejected. Two helpers can use different versions of a library with the same name in separate processes.
+
+For an existing Windows payload, add `--windows-component codec=build/windows/codec.dll` and declare `"components/codec/codec.dll"` with its SHA-256 under `[guest.windows.sha256]`. Bump the payload version when changing the DLL. The packer rejects undeclared files and mismatched hashes. See [private components](../docs/plugins.md#private-components) for scope, review and removal.
+
 ## Give it a menu
 
 Add a setting to your manifest. Guesthouse draws it under your plugin in **Plugins**. Use the initial `settings` in the hello packet and handle later `settings` messages. Keep your feature's behavior inside your program. Use `toggle`, `choice`, `number` or `text` for a saved setting. See [PC Workspace for Windows](Windows/shared-cpu/plugin.toml) for a working choice.

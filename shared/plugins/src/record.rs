@@ -80,9 +80,27 @@ impl AskAgain {
     }
 }
 
+impl Agreed {
+    /// Keep removal tied to the original grant even if a package update
+    /// drops the guest component before the old version has been removed.
+    pub fn had_payload(&self) -> bool {
+        self.granted.iter().any(|word| word == Capability::GuestInstall.word())
+    }
+}
+
 impl MachinePlugins {
     pub fn read(folder: &Path) -> Self {
         read_or_default(&folder.join(MACHINE_FILE))
+    }
+
+    /// Report only enabled IDs and the versions consented to on this machine.
+    pub fn enabled_versions(&self) -> impl Iterator<Item = (&str, String)> {
+        self.plugins.iter().filter(|(_, record)| record.enabled).map(|(id, record)| {
+            let id = if crate::shape::id_problem(id).is_none() { id } else { "(invalid ID)" };
+            let version = crate::shape::Version::parse(&record.version)
+                .map_or_else(|| "(unknown version)".to_owned(), |v| v.to_string());
+            (id, version)
+        })
     }
 
     pub fn write(&self, folder: &Path) -> Result<()> {
@@ -106,8 +124,11 @@ impl MachinePlugins {
     /// The user said yes to the plugin as it is: it is on, with what it asks for, and keeps its values.
     pub fn agree(&mut self, manifest: &Manifest, folder_sha256: &str) {
         let saved = self.saved_settings.remove(&manifest.id);
-        let settings =
-            self.plugins.remove(&manifest.id).map(|agreed| agreed.settings).or(saved).unwrap_or_default();
+        let previous = self.plugins.remove(&manifest.id);
+        if previous.as_ref().is_some_and(Agreed::had_payload) && manifest.guest.windows.is_none() {
+            self.queue_removal(&manifest.id);
+        }
+        let settings = previous.map(|agreed| agreed.settings).or(saved).unwrap_or_default();
         let agreed = Agreed {
             enabled: true,
             version: manifest.version.clone(),
@@ -116,19 +137,27 @@ impl MachinePlugins {
             settings,
         };
         self.plugins.insert(manifest.id.clone(), agreed);
-        self.remove_from_guest.retain(|id| *id != manifest.id);
+        if manifest.guest.windows.is_some() {
+            self.remove_from_guest.retain(|id| *id != manifest.id);
+        }
     }
 
     /// Takes the plugin off the machine. A plugin that installed a payload leaves it to be removed from
     /// the guest at the next start, or now, by the host, if the machine is running.
     pub fn take_off(&mut self, manifest: &Manifest) {
-        if let Some(old) = self.plugins.remove(&manifest.id)
-            && !old.settings.is_empty()
-        {
-            self.saved_settings.insert(manifest.id.clone(), old.settings);
+        if let Some(old) = self.plugins.remove(&manifest.id) {
+            if old.had_payload() {
+                self.queue_removal(&manifest.id);
+            }
+            if !old.settings.is_empty() {
+                self.saved_settings.insert(manifest.id.clone(), old.settings);
+            }
         }
-        if manifest.guest.windows.is_some() && !self.remove_from_guest.contains(&manifest.id) {
-            self.remove_from_guest.push(manifest.id.clone());
+    }
+
+    fn queue_removal(&mut self, id: &str) {
+        if !self.remove_from_guest.iter().any(|kept| kept == id) {
+            self.remove_from_guest.push(id.to_owned());
         }
     }
 }

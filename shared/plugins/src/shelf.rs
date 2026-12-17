@@ -100,7 +100,7 @@ pub fn read_plugin(folder: &Path) -> Result<Manifest> {
     }
     let text = fs::read_to_string(&file).map_err(|_| Failure(format!("Its {MANIFEST_FILE} is not text.")))?;
     let mut manifest = Manifest::parse(&text)?;
-    manifest.read_requirements(folder)?;
+    manifest.read_package_metadata(folder)?;
     let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     if name != manifest.id {
         return Err(Failure(format!(
@@ -126,7 +126,7 @@ pub fn install(from: &Path, yours: &Path) -> Result<Entry> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .ok_or_else(|| Failure(format!("The folder has no {MANIFEST_FILE} that can be read.")))?;
     let mut manifest = Manifest::parse(&text)?;
-    manifest.read_requirements(from)?;
+    manifest.read_package_metadata(from)?;
     // The plugin crate and its hosts share the workspace release number.
     // Check both folders and unpacked archives before staging a replacement.
     // Keep the installed copy usable if the download needs a newer host.

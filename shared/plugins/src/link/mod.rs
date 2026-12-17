@@ -1,6 +1,5 @@
-//! The plugin link: what a plugin's program and Guesthouse say to each other over the plugin's socket.
-//! Each message is one `SOCK_SEQPACKET` packet holding one JSON object, with a `t` that names its type,
-//! and a file descriptor that comes with an answer comes by `SCM_RIGHTS` in the same packet.
+//! Link v1 exchanges one JSON object per message. The host transport preserves message boundaries
+//! and delivers any resources with the answer that declares them in `fds`.
 //!
 //! The plugin speaks first, with its id, and Guesthouse answers with its own hello, which carries what
 //! the plugin was granted: nothing, and no key, goes to a peer before it has said who it is. A request
@@ -15,7 +14,7 @@ mod from_guesthouse;
 mod from_plugin;
 
 pub use from_guesthouse::{
-    Answer, Event, EventKind, GuesthouseMessage, Hello, Machine, MemoryStatus, UsbDevice,
+    Answer, Event, EventKind, GuesthouseMessage, Hello, Machine, MemoryStatus, UsbDevice, parse_delivery,
     parse_guesthouse_packet, revoked_packet, settings_packet,
 };
 pub use from_plugin::{

@@ -4,7 +4,7 @@
 //! a program that writes there changes it, and the plugin waits for a new yes. One that stops is started again after a wait that grows, and left off once it has stopped
 //! too often in a short while, so a broken plugin can't keep this PC busy.
 
-use super::{MACHINE_VARIABLE, PLUGIN_VARIABLE, SOCKET_VARIABLE, STATE_VARIABLE};
+use super::{COMPONENTS_VARIABLE, MACHINE_VARIABLE, PLUGIN_VARIABLE, SOCKET_VARIABLE, STATE_VARIABLE};
 use crate::capped_log::keep;
 use crate::context::SLOT_VARIABLE;
 use crate::daemon::detached;
@@ -78,6 +78,7 @@ impl Companion {
             .env(PLUGIN_VARIABLE, start.plugin)
             .env(MACHINE_VARIABLE, start.machine)
             .env(STATE_VARIABLE, start.state)
+            .env(COMPONENTS_VARIABLE, start.folder.join("components"))
             .env_remove(SLOT_VARIABLE)
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
@@ -207,7 +208,8 @@ mod tests {
     fn a_program_runs_from_its_folder_with_its_socket_and_its_output_in_the_log() {
         let scratch = Scratch::new();
         let folder = scratch.path("echo");
-        scratch.program("echo/bin/echo", "#!/bin/sh\necho \"$PWD $GUESTHOUSE_PLUGIN $GUESTHOUSE_MACHINE $GUESTHOUSE_PLUGIN_SOCKET\"\necho \"$GUESTHOUSE_PLUGIN_STATE\"\necho oops >&2\nexit 3\n");
+        scratch.program("echo/bin/echo", "#!/bin/sh\necho \"$PWD $GUESTHOUSE_PLUGIN $GUESTHOUSE_MACHINE $GUESTHOUSE_PLUGIN_SOCKET\"\necho \"$GUESTHOUSE_PLUGIN_STATE\"\n\"$GUESTHOUSE_PLUGIN_COMPONENTS/sample/bin/probe\"\necho oops >&2\nexit 3\n");
+        scratch.program("echo/components/sample/bin/probe", "#!/bin/sh\necho private-helper\n");
         let log = scratch.path("logs/win/echo.log");
         let socket = scratch.path("echo.sock");
         let state = scratch.path("data/echo");
@@ -230,8 +232,12 @@ mod tests {
             thread::sleep(END_POLL);
         };
         assert_eq!(how_it_stopped(status), "its program stopped with code 3");
-        let wanted =
-            format!("{} echo win {}\n{}\noops\n", folder.display(), socket.display(), state.display());
+        let wanted = format!(
+            "{} echo win {}\n{}\nprivate-helper\noops\n",
+            folder.display(),
+            socket.display(),
+            state.display()
+        );
         let until = Instant::now() + Duration::from_secs(5);
         while !fs::read_to_string(&log).unwrap().ends_with(&wanted) && Instant::now() < until {
             thread::sleep(END_POLL);

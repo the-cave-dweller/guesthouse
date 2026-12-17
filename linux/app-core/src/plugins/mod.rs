@@ -83,6 +83,8 @@ pub const SOCKET_VARIABLE: &str = "GUESTHOUSE_PLUGIN_SOCKET";
 pub const PLUGIN_VARIABLE: &str = "GUESTHOUSE_PLUGIN";
 pub const MACHINE_VARIABLE: &str = "GUESTHOUSE_MACHINE";
 pub const STATE_VARIABLE: &str = "GUESTHOUSE_PLUGIN_STATE";
+/// Absolute path for helpers and libraries used only by this plugin.
+pub const COMPONENTS_VARIABLE: &str = "GUESTHOUSE_PLUGIN_COMPONENTS";
 
 impl From<guesthouse_plugins_core::Failure> for crate::Failure {
     fn from(failure: guesthouse_plugins_core::Failure) -> Self {

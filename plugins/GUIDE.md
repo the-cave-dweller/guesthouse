@@ -6,6 +6,10 @@
 
 [Windows ZIPs](#choose-a-zip) · [macOS ZIPs](#macos-guests-on-linux) · [Install a ZIP](#install-a-zip) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
+## Changes on the main branch
+
+The current source includes [private dependencies](README.md#bundle-private-dependencies) and [plugin diagnostics](../docs/plugins.md#diagnostics). The preview linked above predates these additions. A plugin author can include its libraries in the same ZIP. Review the listed components and permissions before enabling it. Changing a library requires another approval. When reporting a problem, check the enabled plugin IDs and versions in `machine/enabled-plugins.txt` inside the diagnostic archive. A disabled plugin stays installed and is omitted from this list.
+
 ## Install the Linux preview
 
 Use the Linux x86-64 archive and the plugin ZIPs from the **same fork release**.

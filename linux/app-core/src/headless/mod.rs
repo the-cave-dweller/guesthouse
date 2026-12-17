@@ -88,7 +88,8 @@ pub const USAGE: &str = "usage: guesthouse-vm COMMAND [MACHINE]
   plugins list [MACHINE] [--json]
                              the plugins on this PC, and with a machine, whether each is on for it
                              and how it runs
-  plugins install FOLDER     add the plugin in a folder to your plugins, in place of an earlier copy
+  plugins install ZIP_OR_FOLDER
+                             install or replace a plugin from a ZIP or folder
   plugins enable MACHINE PLUGIN [--yes --sha256 HASH]
                              turn a plugin on for a machine. It says what the plugin asks for and
                              the SHA-256 of its folder, and goes ahead only with --yes and that

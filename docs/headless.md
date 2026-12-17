@@ -203,7 +203,7 @@ is missing. A settings-only plugin can apply preferences without a live socket.
 ### Install and approve
 
 ```sh
-guesthouse-vm plugins install FOLDER
+guesthouse-vm plugins install ZIP_OR_FOLDER
 guesthouse-vm plugins enable NAME PLUGIN
 ```
 

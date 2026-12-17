@@ -29,7 +29,33 @@ struct File {
 }
 
 impl Manifest {
-    pub(crate) fn read_requirements(&mut self, folder: &Path) -> Result<()> {
+    pub(crate) fn read_package_metadata(&mut self, folder: &Path) -> Result<()> {
+        self.read_requirements(folder)?;
+        // A package can carry private helpers, data and libraries. Do not traverse
+        // links or load any of these files in the host while reviewing the ZIP.
+        let root = folder.join("components");
+        match fs::symlink_metadata(&root) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(Failure::new("Expected a components folder.")),
+        }
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !entry.file_type()?.is_dir() || crate::shape::id_problem(&name).is_some() {
+                return Err(Failure::new("Use one folder per component, named like a plugin ID."));
+            }
+            if self.components.len() >= crate::FOLDER_FILES_MOST {
+                return Err(Failure::new("Too many private components."));
+            }
+            self.components.push(name);
+        }
+        self.components.sort();
+        Ok(())
+    }
+
+    fn read_requirements(&mut self, folder: &Path) -> Result<()> {
         let path = folder.join(FILE);
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

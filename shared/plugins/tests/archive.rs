@@ -94,3 +94,35 @@ fn payload_hash_is_checked_before_install() {
     zip(&file, &[("plugin.toml", &manifest), ("guest/windows/app.exe", "changed")]);
     assert!(open(&file).is_err());
 }
+
+#[test]
+fn private_components_are_reviewed_and_updating_a_library_requires_consent() {
+    use guesthouse_plugins_core::{MachinePlugins, sentences};
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("plugin.zip");
+    let pack = |library| {
+        zip(
+            &file,
+            &[
+                ("plugin.toml", MANIFEST),
+                ("bin/host", "host"),
+                ("components/video/lib/filter.so", library),
+                ("components/audio/bin/mix", "helper"),
+            ],
+        );
+        open(&file).unwrap()
+    };
+    let package = pack("first");
+    assert_eq!(package.manifest.components, ["audio", "video"]);
+    assert!(sentences(&package.manifest).iter().any(|line| line.contains("audio and video")));
+    let installed = tmp.path().join("installed");
+    let item = install(package.folder(), &installed).unwrap();
+    assert_eq!(item.manifest, package.manifest);
+    let mut record = MachinePlugins::default();
+    record.agree(&item.manifest, &package.sha256);
+    assert!(record.asks_again(&item.manifest, &folder_sha256(&item.folder).unwrap()).is_none());
+    let updated = pack("second");
+    let item = install(updated.folder(), &installed).unwrap();
+    assert_ne!(package.sha256, updated.sha256);
+    assert!(record.asks_again(&item.manifest, &folder_sha256(&item.folder).unwrap()).is_some());
+}

@@ -209,7 +209,7 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
         } else {
             writeln!(
                 out,
-                "There are no plugins yet. plugins install FOLDER adds one to {}.",
+                "There are no plugins yet. plugins install ZIP_OR_FOLDER adds one to {}.",
                 folder.display()
             )?;
         }

@@ -30,7 +30,7 @@ fn media_is_separately_granted_and_revoked_on_disconnect() {
     assert!(monitor.asked().is_empty());
     plugin.send(&open, &[]).unwrap();
     let (reply, fds) = answered(&mut host, &plugin);
-    assert!(reply.ok && reply.fds == 1 && fds.len() == 1);
+    assert!(reply.ok && reply.resources == 1 && fds.len() == 1);
     let commands = monitor.asked();
     let add = commands.iter().find(|c| c.name == "device_add").unwrap();
     assert_eq!(add.arguments["driver"], "guesthouse-usb-camera");

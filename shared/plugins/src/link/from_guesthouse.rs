@@ -133,8 +133,8 @@ pub struct Answer {
     pub ok: bool,
     /// In words, when `ok` is false. Empty otherwise.
     pub error: String,
-    /// How many file descriptors came with it.
-    pub fds: u32,
+    /// Number of attached resources. The v1 wire name remains `fds`.
+    pub resources: u32,
     /// Only an answer to `guest-port` for a TCP port has it: the port on this PC's loopback.
     pub port: Option<u16>,
     /// Only an answer to `usb-list` has them.
@@ -156,8 +156,8 @@ impl Answer {
         if !self.ok {
             value["error"] = json!(self.error);
         }
-        if self.fds > 0 {
-            value["fds"] = json!(self.fds);
+        if self.resources > 0 {
+            value["fds"] = json!(self.resources);
         }
         if let Some(port) = self.port {
             value["port"] = json!(port);
@@ -296,7 +296,7 @@ pub fn parse_guesthouse_packet(packet: &[u8]) -> Result<GuesthouseMessage, LinkP
                 id: answer.id,
                 ok: answer.ok,
                 error: answer.error,
-                fds: answer.fds,
+                resources: answer.fds,
                 port: answer.port,
                 devices: answer.devices,
                 memory: answer.memory,
@@ -310,4 +310,28 @@ pub fn parse_guesthouse_packet(packet: &[u8]) -> Result<GuesthouseMessage, LinkP
         "revoked" => GuesthouseMessage::Revoked(read::<RawRevoked>(k, value)?.capability),
         _ => GuesthouseMessage::Other(kind),
     })
+}
+
+/// Decode a complete v1 message and its associated resources as one delivery. The
+/// transport supplies its own owned resource type. On error nothing is returned,
+/// so an adapter can use normal drop semantics to release mismatched resources.
+pub fn parse_delivery<R>(
+    packet: &[u8],
+    resources: Vec<R>,
+) -> Result<(GuesthouseMessage, Vec<R>), LinkProblem> {
+    let message = parse_guesthouse_packet(packet)?;
+    let count = match &message {
+        GuesthouseMessage::Answer(answer) if answer.ok => answer.resources,
+        GuesthouseMessage::Answer(answer) if answer.resources != 0 => {
+            return Err(malformed("answer", "a refusal cannot deliver resources"));
+        }
+        _ => 0,
+    };
+    if usize::try_from(count) != Ok(resources.len()) {
+        return Err(malformed(
+            "delivery",
+            format!("expected {count} resources, received {}", resources.len()),
+        ));
+    }
+    Ok((message, resources))
 }
