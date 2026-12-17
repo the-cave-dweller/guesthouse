@@ -186,7 +186,7 @@ fn the_files_and_app_windows_helpers_only_answer_the_host() {
     assert!(files.contains("Helper::new(key, IpAddr::V4(HOST), "));
     let state = viewer_file("windows/app_windows/state.rs");
     assert!(state.contains("pub const HOST_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);"));
-    let link = viewer_file("windows/app_windows/link.rs");
+    let link = viewer_file("windows/app_windows/link/connection.rs");
     assert!(link.contains("if from.ip() != IpAddr::V4(HOST_ADDRESS) {"));
     assert!(!link.contains("is_loopback"), "a program in the guest is not let in");
     assert!(link.contains("> UNAUTHENTICATED_MAX {"), "connections that have not shown the key are capped");
@@ -203,7 +203,7 @@ fn a_stopped_helper_leaves_nothing_and_one_that_cannot_listen_leaves() {
     let serve = viewer_file("windows.rs");
     assert!(serve.contains("let Ok(listener) = TcpListener::bind(address) else { return 1 };"));
     assert!(serve.contains("let Ok((stream, _)) = listener.accept() else { return 1 };"));
-    let link = viewer_file("windows/app_windows/link.rs");
+    let link = viewer_file("windows/app_windows/link/connection.rs");
     assert!(link.contains("let Ok((client, from)) = listener.accept() else { std::process::exit(1) };"));
 }
 
