@@ -49,6 +49,17 @@ pub(super) fn run(context: &Context, change: &PluginsChange<'_>, out: &mut dyn W
             };
             Ok(writeln!(out, "{plugin}'s {key} is {} on {whose}.", said_value(&value))?)
         }
+        PluginsChange::Reset { machine, plugin, yes } => {
+            let machine = find(context, machine)?;
+            if !yes {
+                return Err(Failure(format!(
+                    "Reset {plugin} for {} and its shared settings for all machines? Repeat with --yes to confirm.",
+                    machine.name
+                )));
+            }
+            plugins::restore_settings(context, &machine, plugin)?;
+            Ok(writeln!(out, "Restored original settings for {plugin} on {}.", machine.name)?)
+        }
         PluginsChange::Remove { plugin, yes } => remove(context, plugin, yes, out),
         PluginsChange::Logs { machine, plugin } => logs(context, &find(context, machine)?, plugin, out),
     }
@@ -83,7 +94,7 @@ fn running(context: &Context, machine: &Machine) -> Option<(std::path::PathBuf, 
 }
 
 fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn Write) -> Result<()> {
-    let listing = listing(context);
+    let listing = machine.map_or_else(|| listing(context), |m| plugins::listing_for(context, m));
     let standing: Vec<Option<OnMachine>> = match machine {
         Some(machine) => on_machine(context, machine, &listing).into_iter().map(Some).collect(),
         None => vec![None; listing.entries.len()],
@@ -102,11 +113,15 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
                     "name": manifest.name,
                     "version": manifest.version,
                     "source": entry.source.word(),
+                    "target": manifest.guest_system(),
                     "folder": entry.folder,
                     "run": run_word(entry),
                     "capabilities": manifest.capabilities,
                     "settings": manifest.settings,
                 });
+                if let Some(version) = manifest.nvidia_gpu_pv {
+                    item["nvidia_gpu_pv"] = json!(version);
+                }
                 if let Some(description) = &manifest.description {
                     item["description"] = json!(description);
                 }
@@ -123,6 +138,19 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
             })
             .collect();
         let mut all = json!({"plugins": items, "problems": listing.problems});
+        // Consumers can check the extension before trying to install its ZIP.
+        // Addresses are selector values, not guest PCI IDs.
+        all["host_controls"] = json!({
+            "nvidia_gpu_pv": guesthouse_plugins_core::NVIDIA_GPU_PV_VERSION,
+            "virtual_media": 1,
+        });
+        if let Some(machine) = machine {
+            let cards: Vec<Value> = crate::plugins::nvidia_adapters(context, machine)
+                .into_iter()
+                .map(|card| json!({"address": card.address, "label": card.label}))
+                .collect();
+            all["nvidia_adapters"] = json!(cards);
+        }
         // Use the same ceiling as Hardware. Windows can touch the entire
         // assignment, so a dynamic target never counts as extra host RAM.
         if let Some(machine) = machine
@@ -169,7 +197,16 @@ fn list(context: &Context, machine: Option<&Machine>, json: bool, out: &mut dyn 
     }
     if rows.is_empty() && listing.problems.is_empty() {
         let folder = context.paths.your_plugins();
-        writeln!(out, "There are no plugins yet. plugins install FOLDER adds one to {}.", folder.display())?;
+        if let Some(machine) = machine {
+            let system = plugins::guest_system(machine).label();
+            writeln!(out, "No plugins for {system} yet. Use plugins list to see all installed packages.")?;
+        } else {
+            writeln!(
+                out,
+                "There are no plugins yet. plugins install FOLDER adds one to {}.",
+                folder.display()
+            )?;
+        }
     }
     for problem in &listing.problems {
         writeln!(out, "{}", guesthouse_basics::text::shown(problem, false))?;
@@ -209,6 +246,15 @@ fn add(context: &Context, folder: &str, out: &mut dyn Write) -> Result<()> {
     let replaced = had.find(&manifest.id).is_some_and(|before| before.source == entry.source);
     writeln!(out, "Added {} {} as {}.", manifest.name, manifest.version, manifest.id)?;
     if replaced {
+        if let Some(old) = had.find(&manifest.id)
+            && old.manifest.name != manifest.name
+        {
+            writeln!(
+                out,
+                "Renamed from {} to {}. Preferences stay with {}.",
+                old.manifest.name, manifest.name, manifest.id
+            )?;
+        }
         writeln!(out, "It takes the place of the copy before, so a machine that had that on asks again.")?;
     }
     let asks: Vec<String> = manifest.capabilities.clone();

@@ -170,23 +170,102 @@ The ids are QEMU's for the device, so the app's card and `usb list` show the sam
 
 ## Plugins
 
-A plugin is a program of its own that works beside a machine, which anyone can write. Each is a folder with a `plugin.toml` that says what it is and what it asks for. [Writing a plugin](plugins.md) is for writing one. `plugins list` shows the plugins on this PC, the app's own and yours, and with a machine, whether each is on for it and how it runs: off, waiting for you to say yes again, running, starting again, or stopped with why, and the line its program last said. `--json` prints the same as one object, with `plugins`, a list with each plugin's id, name, version, `source` (`app` or `yours`), folder, `run` (`program`, `external` or `none`), capabilities and `settings`, and with a machine a `machine` object: `enabled`, `waits` and `unfit` (a sentence, or null), `log` and `settings`, each of its settings' value on that machine by key, and while it runs `state`, `connected`, `reason`, `status` and `socket`; and `problems`, each folder that isn't a plugin, with why. Each plugin's `settings` are its manifest's `[[setting]]` rows, each with its `key`, `label`, `kind`, `default` and `scope`, and `choices`, `min`, `max` or `longest` where it has them.
+The [plugin API](plugins.md) supports Linux companion programs, settings-only
+integrations and Windows payloads. The CLI installs a package for your account
+and enables it separately for each machine.
 
-A standard ZIP works as an input to `plugins install`. The command only installs files. Use `plugins enable` separately to choose a machine and approve the permissions.
+### Inspect a machine
 
-`plugins install FOLDER` copies a plugin's folder into yours, `~/.config/guesthouse/plugins/ID`, once its manifest and every file in it are checked, each file of its Windows payload against the SHA-256 the manifest gives it too, in place of an earlier copy. A folder with a link in it is refused. A machine that had the earlier copy on asks again, as it agreed to other files.
+```sh
+guesthouse-vm plugins list --json
+guesthouse-vm plugins list NAME --json
+```
 
-`plugins enable NAME PLUGIN` turns a plugin on for a machine. The first time, and whenever its files changed or it asks for more, it says what the plugin may do and the SHA-256 of its folder, and goes ahead only with `--yes --sha256 HASH`, that SHA-256: its program runs as you, and what it asks for limits only what Guesthouse hands it. A plugin whose folder changed after it said so asks again, so a yes is only ever for what you read. A running machine starts it at once, and starts every plugin it has on once its start is done. `plugins disable NAME PLUGIN` turns it off, keeping what you agreed to, and a running machine ends it. `plugins set NAME PLUGIN KEY VALUE` sets one of the settings its manifest declares, once the setting's row takes the value: a toggle is `on` or `off`, a choice one of its choices, a number a whole number within its limits, and a text one line. A setting whose scope is `machine` is kept for that machine, which must have the plugin added, and one whose scope is `app` for every machine. A running machine's plugin is told the new values at once. `plugins remove PLUGIN --yes` takes one of yours off every machine and deletes it. One that comes with the app stays, to be turned off for each machine.
+The first command lists packages and supported host controls. Replace `NAME`
+in the second with a machine ID to list packages for its system, including portable packages, with settings and runtime state.
 
-`plugins logs NAME PLUGIN` says where the plugin's program writes on that machine, in `~/.local/state/guesthouse/plugin-logs/`, and prints the end of it. Each start of the machine begins a new log, and keeps the one before beside it.
+| JSON field | Meaning |
+|---|---|
+| `plugins[]` | ID, name, package version, source (`app` or `yours`), folder, run mode (`program`, `external` or `none`), capabilities and setting definitions |
+| `plugins[].target` | [Guest system](plugins.md#guest-system-selection) declared by the plugin or inferred for an existing package |
+| `problems[]` | Packages Guesthouse could not read and the reasons |
+| `host_controls.virtual_media` | `1` means the host supports the [virtual-media permission](plugins.md#virtual-media-on-linux). The running QEMU must also provide the USB capture models. |
+| `host_controls.nvidia_gpu_pv` | Supported [NVIDIA extension version](plugins.md#nvidia-gpu-pv-controls-for-windows-on-linux), when available |
+| `nvidia_adapters[]` | Machine-specific choices with an `address` and a `label` |
+| `memory_plan` | Optional host budget for an eligible machine with an approved memory controller. Units are indicated by the field suffixes. |
+| `plugins[].machine` | `enabled`, `waits`, `unfit`, effective `settings` and `log` for the selected machine |
+| `plugins[].machine.socket` | Socket path when the running host provides it. Runtime fields can also include `state`, `connected`, `reason` and `status`. |
 
-A plugin whose manifest says `run = "external"` has a program you start yourself. While the machine runs, it connects to the socket `plugins list NAME --json` gives, and says which plugin it is.
+If a plugin does not start, check `problems` first. A non-null `unfit` explains
+a compatibility or folder issue. A non-null `waits` explains which approval
+is missing. A settings-only plugin can apply preferences without a live socket.
+
+### Install and approve
+
+```sh
+guesthouse-vm plugins install FOLDER
+guesthouse-vm plugins enable NAME PLUGIN
+```
+
+Use a folder path or a ZIP path for `FOLDER`. Use the plugin ID for `PLUGIN`.
+Guesthouse validates the manifest, minimum host version and declared Windows
+file hashes before replacing a user copy under `~/.config/guesthouse/plugins/`.
+A user copy takes priority over a bundled plugin with the same ID.
+
+The first enable request stops for review. Read the requested access. To approve
+it, use the command Guesthouse printed, replacing `HASH` with the exact installed
+folder digest from that review. A ZIP checksum or an individual Windows file
+hash covers different data.
+
+```sh
+guesthouse-vm plugins enable NAME PLUGIN --yes --sha256 HASH
+guesthouse-vm plugins list NAME --json
+```
+
+The grant persists across restarts and compatible host upgrades. A different
+package digest or additional permissions trigger another review. See the
+[upgrade checklist](plugins.md#checking-an-api-change) and the
+[complete example](../plugins/example/README.md).
+
+### Settings, logs and removal
+
+- `plugins set NAME PLUGIN KEY VALUE` writes a declared setting. Use `on` or
+  `off` for a toggle, an exact choice, an integer within the specified range
+  or a single line of text. A machine-scoped value belongs to that machine.
+  An app-scoped value applies to all machines. Connected programs receive
+  updated values. Startup preferences apply on the next full start.
+- `plugins logs NAME PLUGIN` shows the program's log path and recent output.
+  Logs normally live under `~/.local/state/guesthouse/plugin-logs/`. Each
+  machine start retains the previous log beside the current one.
+- `plugins disable NAME PLUGIN` stops the program for this machine and keeps
+  the grant. Use `plugins enable NAME PLUGIN` to turn it on again.
+- `plugins remove PLUGIN` requests confirmation. Add `--yes` to remove the
+  user copy from all machines and clear saved settings. Bundled plugins
+  remain installed and can be disabled per machine.
+
+A plugin using `run = "external"` connects to the socket reported for the
+running machine and sends the [versioned hello](plugins.md#the-link).
+
+### Guest components and live requests
 
 A plugin's guest ports, the ways to its own program in the guest that its manifest declares, are made when the machine starts, so turning on a plugin with one while the machine runs gives it the port from the next start. A TCP port is forwarded from a loopback port QEMU picks, as the agent's is, and the plugin is told which; Windows' firewall lets it in from this PC's end of QEMU's network only, for each port the plugin's Windows payload names in its `firewall`, and a rule for a port no plugin has any more goes at the next start. A serial port is a virtio serial port of the plugin's own, `com.ruxn.guesthouse.plugin.ID.PORT` in the guest, and the plugin is handed the connection to it. Two plugins on one machine can't have the same TCP port in the guest: the one first by id has it. A machine has at most 30 serial ports for its plugins, and a macOS or Android machine has none. Ports Guesthouse's own programs listen on in the guest are never a plugin's.
 
 A plugin's Windows payload, the files its manifest lists in its `guest/windows` folder, is installed in a Windows machine at its start, once the desktop is up and before the plugin's program starts, and again whenever anything its manifest says of the payload changes, so a snapshot from before an update is brought up to date too. A plugin that waits for you to say yes again, as one whose files changed, keeps the payload Windows has until you do. Guesthouse sends the files through its agent, Windows checks each one's SHA-256, and Guesthouse's own script installs them in `C:\Program Files\Guesthouse Plugins\ID`. Its service, `GuesthousePlugin_ID`, starts with Windows and again when it stops, as SYSTEM unless the manifest names a smaller account. Its session program starts for whoever signs in, from Windows' Run key, and once installed, at once for whoever is at the console. Each installer in `run_once` runs once, in order, as SYSTEM, when the payload is installed; one that asks for Windows to restart is said once the start is done, and Windows is never restarted for it. `C:\ProgramData\Guesthouse Plugins\ID` holds `key.txt`, a key that is new at each start and that the plugin's program on this PC is given in its hello, which only SYSTEM, administrators and the plugin's service can read, so read it again for each connection; and `state`, a folder for files of the plugin's own, which its service may change. Neither folder is one of Guesthouse's own, so Guesthouse's own updates in the guest leave a plugin as it is. Turning a plugin off for a machine, or removing it, takes its payload out of the guest at once while the machine runs, and at its next start otherwise; what an installer put in Windows stays, for its own uninstaller.
 
-What else a plugin may ask for, it asks over its socket, and Guesthouse does it only when you granted it on that machine, one request at a time, and at most 30 a minute for each plugin. `watch-screen` hands it a connection to the machine's mirror, as [A viewer of your own](frame-socket.md) has it: a Windows machine that runs such a plugin serves a mirror from its next start, whatever Allow a Mirror says, and one plugin holds it at a time, until its link closes. `move-vcpus` moves the machine's vCPUs as `pin` does. `usb-devices` lists, attaches and detaches only the devices plugged in that the plugin's list matches, by the ids `usb list` shows; one this PC is using, as a keyboard, goes only when the list names its product, not its maker alone. `show-screen` opens the machine's screen, or brings it forward, and can have it fill a monitor, by its connector's name, such as `DP-1`, which on X11 is the monitor the screen is on.
+The [request table](plugins.md#plugin-requests) lists each message and required
+capability. Guesthouse processes requests serially, with a limit of 30 per
+minute per plugin excluding subscriptions. The plugin's Linux program runs
+as your user.
+
+- `watch-screen` provides one plugin at a time with a [read-only mirror](frame-socket.md).
+  Enabling it can make the mirror available at the next Windows start even
+  when **Allow a Mirror** is off. `show-screen` opens or raises the viewer.
+- `move-vcpus` changes placement like `pin`. [Linux scheduling](plugins.md#linux-scheduling)
+  uses separate grants for background CPU and I/O policies.
+- `adjust-memory` allows [bounded Windows memory requests](plugins.md#optional-windows-memory-control)
+  when the machine's memory feature is enabled and the driver is ready.
+- `usb-devices` limits automatic operations to devices matching the manifest.
+  A device used by the host requires an explicit product match.
 
 ## Making a machine
 

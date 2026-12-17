@@ -1,0 +1,851 @@
+Subject: [PATCH] hw/usb: carry guest capture demand and Linux input labels
+
+Reuse the capture-only models from the Mac host on Linux. Expose YUY2 at
+640x480 and 30 fps on high-speed USB, preserving 160x120 at 10 fps on
+full-speed hubs. Match the QEMU 11.1.3 build and validate frame timing
+and the wire protocol on a synthetic xHCI bus without changing the
+controller. Apply with apply-usb-capture.sh.
+
+diff --git a/hw/usb/dev-guesthouse-camera.c b/hw/usb/dev-guesthouse-camera.c
+index bc1efef..6003dd8 100644
+--- a/hw/usb/dev-guesthouse-camera.c
++++ b/hw/usb/dev-guesthouse-camera.c
+@@ -13,6 +13,7 @@
+ #include "chardev/char-fe.h"
+ #include "migration/vmstate.h"
+ #include "desc.h"
++#include "guesthouse-capture.h"
+
+ #define TYPE_GUESTHOUSE_CAMERA "guesthouse-usb-camera"
+ OBJECT_DECLARE_SIMPLE_TYPE(GuesthouseCamera, GUESTHOUSE_CAMERA)
+@@ -20,12 +21,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(GuesthouseCamera, GUESTHOUSE_CAMERA)
+ #define WIDTH 640
+ #define HEIGHT 480
+ #define FRAME_BYTES (WIDTH * HEIGHT * 2)
+-#define FRAME_INTERVAL 1000000  /* UVC units of 100 ns */
+-#define FRAME_BIT_RATE (FRAME_BYTES * 8 * 10)
+-#define PACKET_BYTES 1024
++#define FRAME_INTERVAL 333333   /* UVC units of 100 ns, 30 fps */
++#define FRAME_BIT_RATE (FRAME_BYTES * 8 * 30)
++/* One high-speed payload, including the two-byte UVC header. The USB
++ * descriptor encodes two *additional* 1024-byte transactions. */
++#define HS_PACKET_SIZE (1024 | (2 << 11))
++#define PACKET_BYTES (3 * 1024)
+ #define FS_WIDTH 160
+ #define FS_HEIGHT 120
+ #define FS_FRAME_BYTES (FS_WIDTH * FS_HEIGHT * 2)
++#define FS_FRAME_INTERVAL 1000000  /* 10 fps on a full-speed hub */
+ #define FS_PACKET_BYTES 512
+ #define PROBE_LEN 26            /* UVC 1.0; one uncompressed format */
+
+@@ -46,7 +51,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GuesthouseCamera, GUESTHOUSE_CAMERA)
+
+ struct GuesthouseCamera {
+     USBDevice parent_obj;
+-    CharFrontend input;
++    GuesthouseCapture capture;
++    bool discard;
+     uint8_t *receiving, *latest, *sending;
+     size_t received, sent;
+     bool ready, streaming;
+@@ -105,7 +111,7 @@ static const USBDescIface camera_ifaces[] = {
+         .eps = (USBDescEndpoint[]) {{
+             .bEndpointAddress = USB_DIR_IN | 1,
+             .bmAttributes = USB_ENDPOINT_XFER_ISOC | (1 << 2), /* asynchronous */
+-            .wMaxPacketSize = PACKET_BYTES,
++            .wMaxPacketSize = HS_PACKET_SIZE,
+             .bInterval = 1,
+         }},
+     },
+@@ -155,6 +161,8 @@ static void camera_init_full_speed(void)
+     stl_le_p(fs_frame_desc + 9, FS_FRAME_BYTES * 8 * 10);
+     stl_le_p(fs_frame_desc + 13, FS_FRAME_BYTES * 8 * 10);
+     stl_le_p(fs_frame_desc + 17, FS_FRAME_BYTES);
++    stl_le_p(fs_frame_desc + 21, FS_FRAME_INTERVAL);
++    stl_le_p(fs_frame_desc + 26, FS_FRAME_INTERVAL);
+     fs_stream_descs[2].data = fs_frame_desc;
+     fs_ifaces[1].descs = fs_stream_descs;
+     fs_endpoint = camera_ifaces[2].eps[0];
+@@ -204,18 +212,27 @@ static void camera_read(void *opaque, const uint8_t *buf, int size)
+     GuesthouseCamera *s = opaque;
+     while (size > 0) {
+         size_t n = MIN((size_t)size, FRAME_BYTES - s->received);
+-        memcpy(s->receiving + s->received, buf, n);
++        if (!s->capture.active) {
++            s->discard = true;
++        }
++        if (!s->discard) {
++            memcpy(s->receiving + s->received, buf, n);
++        }
+         s->received += n;
+         buf += n;
+         size -= n;
+         if (s->received == FRAME_BYTES) {
++            s->received = 0;
++            if (s->discard) {
++                s->discard = false;
++                continue;
++            }
+             if (s->parent_obj.speed == USB_SPEED_FULL) {
+                 camera_downsample(s->receiving);
+             }
+             uint8_t *spare = s->latest;
+             s->latest = s->receiving;
+             s->receiving = spare;
+-            s->received = 0;
+             s->ready = true;
+         }
+     }
+@@ -223,6 +240,8 @@ static void camera_read(void *opaque, const uint8_t *buf, int size)
+
+ static void camera_stream_reset(GuesthouseCamera *s)
+ {
++    /* Discard a partial frame but keep framing on the same stream. */
++    s->discard = s->received != 0;
+     s->ready = s->streaming = false;
+     s->sent = 0;
+     s->next_frame_ns = 0;
+@@ -234,6 +253,9 @@ static void camera_event(void *opaque, QEMUChrEvent event)
+     if (event == CHR_EVENT_CLOSED || event == CHR_EVENT_OPENED) {
+         s->received = 0;
+         camera_stream_reset(s);
++        if (event == CHR_EVENT_OPENED) {
++            capture_notify(&s->capture);
++        }
+     }
+ }
+
+@@ -244,13 +266,30 @@ static void camera_reply(USBPacket *p, uint8_t *data, int length,
+     memcpy(data, value, p->actual_length);
+ }
+
++static void camera_reset(USBDevice *dev)
++{
++    GuesthouseCamera *s = GUESTHOUSE_CAMERA(dev);
++
++    usb_desc_attach(dev);
++    camera_stream_reset(s);
++    capture_set_active(&s->capture, false);
++}
++
+ static void camera_control(USBDevice *dev, USBPacket *p, int request, int value,
+                            int index, int length, uint8_t *data)
+ {
+     GuesthouseCamera *s = GUESTHOUSE_CAMERA(dev);
+     uint8_t reply[PROBE_LEN] = {0};
+
++    if (capture_product(&s->capture, p, request, value, length, data)) {
++        return;
++    }
+     if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
++        /* SET_CONFIGURATION(0) clears the altsetting without a callback. */
++        if (request == (DeviceOutRequest | USB_REQ_SET_CONFIGURATION) && !value) {
++            camera_stream_reset(s);
++            capture_set_active(&s->capture, false);
++        }
+         return;
+     }
+     if (index == 0 && value == UVC_VC_REQUEST_ERROR) {
+@@ -293,7 +332,8 @@ static void camera_control(USBDevice *dev, USBPacket *p, int request, int value,
+         case ClassInterfaceRequest | UVC_GET_CUR:
+             stw_le_p(reply, 1); /* frame interval fixed */
+             reply[2] = reply[3] = 1;
+-            stl_le_p(reply + 4, FRAME_INTERVAL);
++            stl_le_p(reply + 4, dev->speed == USB_SPEED_FULL ?
++                                 FS_FRAME_INTERVAL : FRAME_INTERVAL);
+             stl_le_p(reply + 18, dev->speed == USB_SPEED_FULL ? FS_FRAME_BYTES : FRAME_BYTES);
+             stl_le_p(reply + 22, dev->speed == USB_SPEED_FULL ? FS_PACKET_BYTES : PACKET_BYTES);
+             camera_reply(p, data, length, reply, sizeof(reply));
+@@ -306,8 +346,11 @@ static void camera_control(USBDevice *dev, USBPacket *p, int request, int value,
+
+ static void camera_set_interface(USBDevice *dev, int iface, int old, int alt)
+ {
++    GuesthouseCamera *s = GUESTHOUSE_CAMERA(dev);
++
+     if (iface == 1) {
+-        camera_stream_reset(GUESTHOUSE_CAMERA(dev));
++        camera_stream_reset(s);
++        capture_set_active(&s->capture, alt == 1);
+     }
+ }
+
+@@ -327,6 +370,7 @@ static void camera_data(USBDevice *dev, USBPacket *p)
+     }
+     if (!s->streaming) {
+         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++        int64_t interval = (full ? FS_FRAME_INTERVAL : FRAME_INTERVAL) * 100LL;
+         if (!s->ready || now < s->next_frame_ns) {
+             return; /* No payload in this microframe. */
+         }
+@@ -337,7 +381,13 @@ static void camera_data(USBDevice *dev, USBPacket *p)
+         s->streaming = true;
+         s->fid ^= 1;
+         s->sent = 0;
+-        s->next_frame_ns = now + (int64_t)FRAME_INTERVAL * 100;
++        /* Keep the fraction of a microframe: 30 fps takes 267, 267,
++         * 266 ticks. After a stall restart here instead of catching up. */
++        if (!s->next_frame_ns ||
++            now - s->next_frame_ns >= (full ? 1000000 : 125000)) {
++            s->next_frame_ns = now;
++        }
++        s->next_frame_ns += interval;
+     }
+
+     size_t n = MIN(capacity - 2, bytes - s->sent);
+@@ -354,8 +404,7 @@ static void camera_data(USBDevice *dev, USBPacket *p)
+ static void camera_realize(USBDevice *dev, Error **errp)
+ {
+     GuesthouseCamera *s = GUESTHOUSE_CAMERA(dev);
+-    if (!qemu_chr_fe_backend_connected(&s->input)) {
+-        error_setg(errp, "The camera requires a video chardev");
++    if (!capture_init(&s->capture, errp)) {
+         return;
+     }
+     usb_desc_create_serial(dev);
+@@ -363,14 +412,16 @@ static void camera_realize(USBDevice *dev, Error **errp)
+     s->receiving = g_malloc(FRAME_BYTES);
+     s->latest = g_malloc(FRAME_BYTES);
+     s->sending = g_malloc(FRAME_BYTES);
+-    qemu_chr_fe_set_handlers(&s->input, camera_can_read, camera_read, camera_event,
+-                             NULL, s, NULL, true);
++    qemu_chr_fe_set_handlers(&s->capture.input, camera_can_read, camera_read,
++                             camera_event, NULL, s, NULL, true);
+ }
+
+ static void camera_unrealize(USBDevice *dev)
+ {
+     GuesthouseCamera *s = GUESTHOUSE_CAMERA(dev);
+-    qemu_chr_fe_set_handlers(&s->input, NULL, NULL, NULL, NULL, NULL, NULL, false);
++    capture_set_active(&s->capture, false);
++    qemu_chr_fe_set_handlers(&s->capture.input, NULL, NULL, NULL,
++                             NULL, NULL, NULL, false);
+     g_free(s->receiving);
+     g_free(s->latest);
+     g_free(s->sending);
+@@ -382,7 +433,8 @@ static const VMStateDescription camera_vmstate = {
+ };
+
+ static const Property camera_properties[] = {
+-    DEFINE_PROP_CHR("chardev", GuesthouseCamera, input),
++    DEFINE_PROP_CHR("chardev", GuesthouseCamera, capture.input),
++    DEFINE_PROP_STRING("product-name", GuesthouseCamera, capture.product_name),
+ };
+
+ static void camera_class_init(ObjectClass *oc, const void *data)
+@@ -398,7 +450,8 @@ static void camera_class_init(ObjectClass *oc, const void *data)
+     uc->usb_desc = &camera_desc;
+     uc->realize = camera_realize;
+     uc->unrealize = camera_unrealize;
+-    uc->handle_attach = usb_desc_attach;
++    uc->handle_attach = camera_reset;
++    uc->handle_reset = camera_reset;
+     uc->handle_control = camera_control;
+     uc->handle_data = camera_data;
+     uc->set_interface = camera_set_interface;
+diff --git a/hw/usb/dev-guesthouse-mic.c b/hw/usb/dev-guesthouse-mic.c
+index 98f268b..726c8de 100644
+--- a/hw/usb/dev-guesthouse-mic.c
++++ b/hw/usb/dev-guesthouse-mic.c
+@@ -11,6 +11,7 @@
+ #include "chardev/char-fe.h"
+ #include "migration/vmstate.h"
+ #include "desc.h"
++#include "guesthouse-capture.h"
+
+ #define TYPE_GUESTHOUSE_MIC "guesthouse-usb-mic"
+ OBJECT_DECLARE_SIMPLE_TYPE(GuesthouseMic, GUESTHOUSE_MIC)
+@@ -21,7 +22,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(GuesthouseMic, GUESTHOUSE_MIC)
+
+ struct GuesthouseMic {
+     USBDevice parent_obj;
+-    CharFrontend input;
++    GuesthouseCapture capture;
++    bool discard;
+     Fifo8 pcm;
+ };
+
+@@ -112,34 +114,74 @@ static void mic_read(void *opaque, const uint8_t *buf, int size)
+     GuesthouseMic *s = opaque;
+     uint32_t free = fifo8_num_free(&s->pcm);
+
++    /* Keep the byte phase of a split S16LE sample across stop/start. */
++    if (!s->capture.active) {
++        s->discard ^= size & 1;
++        return;
++    }
++    if (s->discard && size) {
++        s->discard = false;
++        buf++;
++        size--;
++    }
+     if (size > free) {
+         fifo8_drop(&s->pcm, ROUND_UP(size - free, 2));
+     }
+     fifo8_push_all(&s->pcm, buf, size);
+ }
+
++static void mic_flush(GuesthouseMic *s)
++{
++    s->discard ^= fifo8_num_used(&s->pcm) & 1;
++    fifo8_reset(&s->pcm);
++}
++
+ static void mic_event(void *opaque, QEMUChrEvent event)
+ {
+     GuesthouseMic *s = opaque;
+     if (event == CHR_EVENT_CLOSED || event == CHR_EVENT_OPENED) {
+         fifo8_reset(&s->pcm);
++        s->discard = false;
++        if (event == CHR_EVENT_OPENED) {
++            capture_notify(&s->capture);
++        }
+     }
+ }
+
++static void mic_reset(USBDevice *dev)
++{
++    GuesthouseMic *s = GUESTHOUSE_MIC(dev);
++
++    usb_desc_attach(dev);
++    mic_flush(s);
++    capture_set_active(&s->capture, false);
++}
++
+ static void mic_control(USBDevice *dev, USBPacket *p, int request, int value,
+                         int index, int length, uint8_t *data)
+ {
+-    if (usb_desc_handle_control(dev, p, request, value, index, length, data) < 0) {
+-        p->status = USB_RET_STALL;
++    GuesthouseMic *s = GUESTHOUSE_MIC(dev);
++
++    if (capture_product(&s->capture, p, request, value, length, data)) {
++        return;
++    }
++    if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
++        /* SET_CONFIGURATION(0) clears the altsetting without a callback. */
++        if (request == (DeviceOutRequest | USB_REQ_SET_CONFIGURATION) && !value) {
++            mic_flush(s);
++            capture_set_active(&s->capture, false);
++        }
++        return;
+     }
++    p->status = USB_RET_STALL;
+ }
+
+ static void mic_set_interface(USBDevice *dev, int iface, int old, int alt)
+ {
+     GuesthouseMic *s = GUESTHOUSE_MIC(dev);
+     if (iface == 1) {
+-        /* Start with fresh samples. A chardev read can split a sample. */
+-        fifo8_drop(&s->pcm, fifo8_num_used(&s->pcm) & ~1u);
++        mic_flush(s);
++        capture_set_active(&s->capture, alt == 1);
+     }
+ }
+
+@@ -160,21 +202,22 @@ static void mic_data(USBDevice *dev, USBPacket *p)
+ static void mic_realize(USBDevice *dev, Error **errp)
+ {
+     GuesthouseMic *s = GUESTHOUSE_MIC(dev);
+-    if (!qemu_chr_fe_backend_connected(&s->input)) {
+-        error_setg(errp, "The microphone requires a PCM chardev");
++    if (!capture_init(&s->capture, errp)) {
+         return;
+     }
+     usb_desc_create_serial(dev);
+     usb_desc_init(dev);
+     fifo8_create(&s->pcm, FIFO_BYTES);
+-    qemu_chr_fe_set_handlers(&s->input, mic_can_read, mic_read, mic_event,
+-                             NULL, s, NULL, true);
++    qemu_chr_fe_set_handlers(&s->capture.input, mic_can_read, mic_read,
++                             mic_event, NULL, s, NULL, true);
+ }
+
+ static void mic_unrealize(USBDevice *dev)
+ {
+     GuesthouseMic *s = GUESTHOUSE_MIC(dev);
+-    qemu_chr_fe_set_handlers(&s->input, NULL, NULL, NULL, NULL, NULL, NULL, false);
++    capture_set_active(&s->capture, false);
++    qemu_chr_fe_set_handlers(&s->capture.input, NULL, NULL, NULL,
++                             NULL, NULL, NULL, false);
+     fifo8_destroy(&s->pcm);
+ }
+
+@@ -184,7 +227,8 @@ static const VMStateDescription mic_vmstate = {
+ };
+
+ static const Property mic_properties[] = {
+-    DEFINE_PROP_CHR("chardev", GuesthouseMic, input),
++    DEFINE_PROP_CHR("chardev", GuesthouseMic, capture.input),
++    DEFINE_PROP_STRING("product-name", GuesthouseMic, capture.product_name),
+ };
+
+ static void mic_class_init(ObjectClass *oc, const void *data)
+@@ -199,7 +243,8 @@ static void mic_class_init(ObjectClass *oc, const void *data)
+     uc->usb_desc = &mic_desc;
+     uc->realize = mic_realize;
+     uc->unrealize = mic_unrealize;
+-    uc->handle_attach = usb_desc_attach;
++    uc->handle_attach = mic_reset;
++    uc->handle_reset = mic_reset;
+     uc->handle_control = mic_control;
+     uc->handle_data = mic_data;
+     uc->set_interface = mic_set_interface;
+diff --git a/hw/usb/guesthouse-capture.h b/hw/usb/guesthouse-capture.h
+new file mode 100644
+index 0000000..a35c17e
+--- /dev/null
++++ b/hw/usb/guesthouse-capture.h
+@@ -0,0 +1,84 @@
++/*
++ * Guesthouse capture devices on Linux.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef HW_USB_GUESTHOUSE_CAPTURE_H
++#define HW_USB_GUESTHOUSE_CAPTURE_H
++
++#include "qemu/bswap.h"
++#include "qapi/error.h"
++#include "chardev/char-fe.h"
++#include "hw/usb/usb.h"
++
++typedef struct GuesthouseCapture {
++    CharFrontend input;
++    char *product_name;
++    uint8_t product[254]; /* USB string length includes the two-byte header. */
++    bool active;
++} GuesthouseCapture;
++
++/*
++ * The generic USB string helper widens one byte at a time. Encode the host
++ * label once per device so non-ASCII names reach the guest as UTF-16LE.
++ */
++static inline bool capture_init(GuesthouseCapture *c, Error **errp)
++{
++    if (!qemu_chr_fe_backend_connected(&c->input)) {
++        error_setg(errp, "A capture device requires a chardev");
++        return false;
++    }
++    if (c->product_name) {
++        glong len;
++        g_autofree gunichar2 *name = g_utf8_to_utf16(c->product_name, -1,
++                                                     NULL, &len, NULL);
++
++        if (!name || !len || len > 126) {
++            error_setg(errp, "product-name requires 1 to 126 UTF-16 code units");
++            return false;
++        }
++        c->product[0] = 2 + len * 2;
++        c->product[1] = USB_DT_STRING;
++        for (int i = 0; i < len; i++) {
++            stw_le_p(c->product + 2 + i * 2, name[i]);
++        }
++    }
++    return true;
++}
++
++static inline bool capture_product(GuesthouseCapture *c, USBPacket *p,
++                                   int request, int value, int length,
++                                   uint8_t *data)
++{
++    if (c->product[0] && request == (DeviceRequest | USB_REQ_GET_DESCRIPTOR) &&
++        value == ((USB_DT_STRING << 8) | 2)) {
++        p->actual_length = MIN(length, c->product[0]);
++        memcpy(data, c->product, p->actual_length);
++        return true;
++    }
++    return false;
++}
++
++/*
++ * One byte in the reverse direction, also on each new connection. Never
++ * block the QEMU main loop. A peer that cannot take a stop notification
++ * must see a disconnect instead.
++ */
++static inline void capture_notify(GuesthouseCapture *c)
++{
++    uint8_t state = c->active ? '1' : '0';
++
++    if (qemu_chr_fe_backend_open(&c->input) &&
++        qemu_chr_fe_write(&c->input, &state, 1) != 1) {
++        qemu_chr_fe_disconnect(&c->input);
++    }
++}
++
++static inline void capture_set_active(GuesthouseCapture *c, bool active)
++{
++    if (c->active != active) {
++        c->active = active;
++        capture_notify(c);
++    }
++}
++
++#endif
+diff --git a/hw/usb/meson.build b/hw/usb/meson.build
+index ba55c28..f4d2f31 100644
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -42,6 +42,8 @@ system_ss.add(when: 'CONFIG_USB_STORAGE_BOT', if_true: files('dev-storage-bot.c'
+ system_ss.add(when: 'CONFIG_USB_STORAGE_CLASSIC', if_true: files('dev-storage-classic.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_UAS', if_true: files('dev-uas.c'))
+ system_ss.add(when: 'CONFIG_USB_AUDIO', if_true: files('dev-audio.c'))
++system_ss.add(when: 'CONFIG_USB', if_true: files('dev-guesthouse-mic.c',
++                                                  'dev-guesthouse-camera.c'))
+ system_ss.add(when: 'CONFIG_USB_SERIAL', if_true: files('dev-serial.c'))
+ system_ss.add(when: 'CONFIG_USB_NETWORK', if_true: files('dev-network.c'))
+ if host_os != 'windows'
+diff --git a/tests/qtest/usb-hcd-xhci-test.c b/tests/qtest/usb-hcd-xhci-test.c
+index add2290..728ce05 100644
+--- a/tests/qtest/usb-hcd-xhci-test.c
++++ b/tests/qtest/usb-hcd-xhci-test.c
+@@ -8,6 +8,9 @@
+  */
+
+ #include "qemu/osdep.h"
++#include <sys/ioctl.h>
++#include "qemu/bswap.h"
++#include "qemu/sockets.h"
+ #include "libqtest-single.h"
+ #include "libqos/usb.h"
+ #include "libqos/malloc-pc.h"
+@@ -56,6 +59,8 @@
+ #define ER_TRANSFER             32
+ #define ER_COMMAND_COMPLETE     33
+ #define CC_SUCCESS              1
++#define CC_SHORT_PACKET         13
++#define CC_RING_OVERRUN         15
+
+ #define EP_TYPE_ISOCH_OUT       1
+ #define EP_TYPE_CONTROL         4
+@@ -71,7 +76,7 @@ typedef struct XHCITest {
+     QPCIBus *bus;
+     struct qhc hc;
+     uint32_t oper, runtime, doorbell;
+-    uint64_t cmd_ring, event_ring, input_ctx;
++    uint64_t cmd_ring, event_ring, input_ctx, ep0;
+     unsigned int cmd_idx, event_idx;
+     unsigned int port, slot;
+ } XHCITest;
+@@ -305,6 +310,7 @@ static void xhci_test_start(XHCITest *x, const char *usb_device)
+     qtest_writel(x->qts, x->input_ctx + 0x24, (x->port + 1) << 16);
+     /* ep0 context */
+     ep0_ring = xhci_alloc_page(x);
++    x->ep0 = ep0_ring;
+     qtest_writel(x->qts, x->input_ctx + 0x44,
+                  (64 << 16) | (EP_TYPE_CONTROL << 3));
+     qtest_writeq(x->qts, x->input_ctx + 0x48, ep0_ring | 1);
+@@ -325,7 +331,13 @@ static uint64_t xhci_configure_ep(XHCITest *x, unsigned int epid,
+     qtest_writel(x->qts, x->input_ctx + 0x20, epid << 27);
+     qtest_writel(x->qts, x->input_ctx + 0x24, (x->port + 1) << 16);
+     qtest_writel(x->qts, epctx + 0x00, interval << 16);
+-    qtest_writel(x->qts, epctx + 0x04, (max_packet << 16) | (type << 3));
++    if (max_packet == 3072) {
++        /* HS isochronous IN: three transactions in one service interval. */
++        qtest_writel(x->qts, epctx + 0x04, (1024 << 16) | (2 << 8) | (type << 3));
++        qtest_writel(x->qts, epctx + 0x10, (3072 << 16) | 3072);
++    } else {
++        qtest_writel(x->qts, epctx + 0x04, (max_packet << 16) | (type << 3));
++    }
+     qtest_writeq(x->qts, epctx + 0x08, ring | 1);
+     xhci_command(x, x->input_ctx,
+                  TRB_TYPE(CR_CONFIGURE_ENDPOINT) | (x->slot << 24));
+@@ -467,12 +479,299 @@ static void test_xhci_isoch_ep_type_mismatch(void)
+     xhci_test_end(&x);
+ }
+
++/* A synthetic USB guest and a local producer, with no physical inputs. */
++static void capture_state(int fd, char expected)
++{
++    char byte;
++
++    g_assert_cmpint(read(fd, &byte, 1), ==, 1);
++    g_assert_cmpint(byte, ==, expected);
++}
++
++static int capture_connect(const char *path, char state)
++{
++    struct sockaddr_un addr = { .sun_family = AF_UNIX };
++    struct timeval timeout = { .tv_sec = 3 };
++    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++
++    g_assert_cmpint(fd, >=, 0);
++    g_assert_cmpuint(g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path)),
++                     <, sizeof(addr.sun_path));
++    g_assert_cmpint(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
++                               sizeof(timeout)), ==, 0);
++    g_assert_cmpint(connect(fd, (struct sockaddr *)&addr, sizeof(addr)), ==, 0);
++    capture_state(fd, state);
++    return fd;
++}
++
++static void capture_control(XHCITest *x, uint16_t request, uint16_t value,
++                            uint16_t index, uint8_t *buf, uint16_t len)
++{
++    const uint64_t data = len ? xhci_alloc_page(x) : 0;
++    bool in = request & 0x80;
++    uint32_t status, control;
++
++    /* SETUP with immediate data, optional data stage, STATUS and IOC. */
++    xhci_write_trb(x, x->ep0, request | (uint64_t)value << 16 |
++                   (uint64_t)index << 32 | (uint64_t)len << 48,
++                   8, TRB_TYPE(2) | TRB_C | (1 << 6) |
++                   (len ? (in ? 3 : 2) << 16 : 0));
++    x->ep0 += 16;
++    if (len) {
++        if (!in) {
++            qtest_memwrite(x->qts, data, buf, len);
++        }
++        xhci_write_trb(x, x->ep0, data, len,
++                       TRB_TYPE(3) | TRB_C | (in ? 1 << 16 : 0));
++        x->ep0 += 16;
++    }
++    xhci_write_trb(x, x->ep0, 0, 0,
++                   TRB_TYPE(4) | TRB_C | TRB_TR_IOC | (in ? 0 : 1 << 16));
++    x->ep0 += 16;
++    xhci_writel(x, x->doorbell + 4 * x->slot, 1);
++    g_assert_true(xhci_next_event(x, &status, &control));
++    g_assert_cmpuint(TRB_GET_TYPE(control), ==, ER_TRANSFER);
++    g_assert_cmpuint(TRB_GET_CCODE(status), ==, CC_SUCCESS);
++    if (len && in) {
++        qtest_memread(x->qts, data, buf, len);
++    }
++}
++
++static void camera_negotiate(XHCITest *x)
++{
++    uint8_t desc[168], probe[26], commit[26];
++    const uint8_t *frame = desc + 116;
++    const uint8_t *ep = desc + 161;
++
++    /* Current (high speed) and other-speed (full speed) descriptors. */
++    for (int fs = 0; fs <= 1; fs++) {
++        int interval = fs ? 1000000 : 333333;
++        int size = fs ? 160 * 120 * 2 : 640 * 480 * 2;
++        int rate = size * 8 * (fs ? 10 : 30);
++
++        capture_control(x, 0x0680, fs ? 0x700 : 0x200, 0, desc, sizeof(desc));
++        g_assert_cmpuint(desc[1], ==, fs ? 7 : 2);
++        g_assert_cmpuint(lduw_le_p(desc + 2), ==, sizeof(desc));
++        g_assert_cmpmem(desc + 94, 4, "YUY2", 4);
++        g_assert_cmpuint(frame[2], ==, 5);
++        g_assert_cmpuint(lduw_le_p(frame + 5), ==, fs ? 160 : 640);
++        g_assert_cmpuint(lduw_le_p(frame + 7), ==, fs ? 120 : 480);
++        g_assert_cmpuint(ldl_le_p(frame + 9), ==, rate);
++        g_assert_cmpuint(ldl_le_p(frame + 13), ==, rate);
++        g_assert_cmpuint(ldl_le_p(frame + 17), ==, size);
++        g_assert_cmpuint(ldl_le_p(frame + 21), ==, interval);
++        g_assert_cmpuint(frame[25], ==, 1);
++        g_assert_cmpuint(ldl_le_p(frame + 26), ==, interval);
++        g_assert_cmpuint(ep[2], ==, 0x81);
++        g_assert_cmpuint(lduw_le_p(ep + 4), ==, fs ? 512 : 0x1400);
++        g_assert_cmpuint(ep[6], ==, 1);
++    }
++
++    capture_control(x, 0x87a1, 0x100, 1, probe, sizeof(probe)); /* GET_DEF */
++    capture_control(x, 0x0121, 0x100, 1, probe, sizeof(probe)); /* PROBE */
++    capture_control(x, 0x81a1, 0x100, 1, probe, sizeof(probe));
++    g_assert_cmpuint(probe[2], ==, 1);
++    g_assert_cmpuint(probe[3], ==, 1);
++    g_assert_cmpuint(ldl_le_p(probe + 4), ==, 333333);
++    g_assert_cmpuint(ldl_le_p(probe + 18), ==, 640 * 480 * 2);
++    g_assert_cmpuint(ldl_le_p(probe + 22), ==, 3072);
++    capture_control(x, 0x0121, 0x200, 1, probe, sizeof(probe)); /* COMMIT */
++    capture_control(x, 0x81a1, 0x200, 1, commit, sizeof(commit));
++    g_assert_cmpmem(probe, sizeof(probe), commit, sizeof(commit));
++}
++
++/* Fetch one isochronous IN packet after the next interval boundary. */
++static void capture_packet(XHCITest *x, uint64_t ring, bool video, bool fresh)
++{
++    uint64_t data = xhci_alloc_page(x);
++    uint32_t status, control, overrun;
++    size_t length = video ? 3072 : 96;
++    uint8_t packet[3072];
++
++    xhci_write_trb(x, ring, data, length, TRB_TYPE(TR_ISOCH) |
++                   TRB_TR_SIA | TRB_TR_IOC | TRB_C);
++    xhci_writel(x, x->doorbell + 4 * x->slot, 3);
++    qtest_clock_step(x->qts, 16 * XHCI_MICROFRAME_NS);
++    g_assert_true(xhci_next_event(x, &status, &control));
++    g_assert_cmpuint(TRB_GET_TYPE(control), ==, ER_TRANSFER);
++    /* An empty isoch IN ring may report overrun after this single TD. */
++    if (xhci_next_event(x, &overrun, &control)) {
++        g_assert_cmpuint(TRB_GET_CCODE(overrun), ==, CC_RING_OVERRUN);
++    }
++    if (video && !fresh) {
++        g_assert_cmpuint(TRB_GET_CCODE(status), ==, CC_SHORT_PACKET);
++        g_assert_cmpuint(status & 0xffffff, ==, length);
++        return;
++    }
++    g_assert_cmpuint(TRB_GET_CCODE(status), ==, CC_SUCCESS);
++    qtest_memread(x->qts, data, packet, length);
++    if (video) {
++        g_assert_cmpuint(packet[0], ==, 2); /* UVC header */
++    }
++    for (int i = video ? 2 : 0; i < length; i++) {
++        g_assert_cmpuint(packet[i], ==, fresh ? 0x5a : 0);
++    }
++}
++
++static void capture_feed(int fd, const uint8_t *bytes, size_t size)
++{
++    int queued;
++
++    g_assert_cmpint(qemu_write_full(fd, bytes, size), ==, size);
++    for (int i = 0; i < 1000; i++) {
++        g_assert_cmpint(ioctl(fd, TIOCOUTQ, &queued), ==, 0);
++        if (!queued) {
++            break;
++        }
++        g_usleep(1000);
++    }
++    g_assert_cmpint(queued, ==, 0);
++}
++
++/* Schedule one TD per microframe over 100 ms of virtual time. The host
++ * should see three complete images and the start of the fourth. */
++static void camera_timing(XHCITest *x, int fd, uint64_t link)
++{
++    enum { TICKS = 801, FRAME = 640 * 480 * 2, PAYLOAD = 3072, BODY = 3070 };
++    const int starts[] = { 0, 267, 534, 800 };
++    uint64_t ring = guest_alloc(&x->alloc, 0x4000);
++    uint64_t data = guest_alloc(&x->alloc, TICKS * 4096);
++    g_autofree uint8_t *trbs = g_malloc0(0x4000);
++    g_autofree uint8_t *image = g_malloc(FRAME);
++    uint8_t packet[PAYLOAD + 1];
++    uint32_t status, control;
++    unsigned frame = 0;
++
++    for (int i = 0; i < TICKS; i++) {
++        uint8_t *td = trbs + 16 * i;
++        stq_le_p(td, data + 4096 * i);
++        stl_le_p(td + 8, PAYLOAD);
++        stl_le_p(td + 12, TRB_TYPE(TR_ISOCH) | TRB_TR_SIA | TRB_C |
++                          (i == TICKS - 1 ? TRB_TR_IOC : 0));
++    }
++    qtest_memwrite(x->qts, ring, trbs, 0x4000);
++    qtest_memset(x->qts, data, 0xcc, TICKS * 4096);
++    xhci_write_trb(x, link, ring, 0, TRB_TYPE(6) | TRB_C); /* Link TRB */
++    for (int i = 0; i < FRAME; i++) {
++        image[i] = i % 251;
++    }
++    capture_feed(fd, image, FRAME);
++    xhci_writel(x, x->doorbell + 4 * x->slot, 3);
++    for (int i = 0; i < TICKS; i++) {
++        int off = (i - starts[frame]) * BODY;
++        int n = MIN(FRAME - off, BODY);
++
++        if (i) {
++            qtest_clock_step(x->qts, XHCI_MICROFRAME_NS);
++        }
++        qtest_memread(x->qts, data + 4096 * i, packet, sizeof(packet));
++        if (n > 0) {
++            bool eof = off + n == FRAME;
++
++            g_assert_cmpuint(packet[0], ==, 2);
++            g_assert_cmpuint(packet[1], ==, 0x80 | (frame & 1) | (eof << 1));
++            g_assert_cmpmem(packet + 2, n, image + off, n);
++            g_assert_cmpuint(packet[n + 2], ==, 0xcc);
++            if (eof) {
++                image[0]++;
++                capture_feed(fd, image, FRAME);
++            }
++        } else {
++            g_assert_cmpuint(packet[0], ==, 0xcc);
++            if (i + 1 == starts[frame + 1]) {
++                frame++;
++            }
++        }
++    }
++    g_assert_cmpuint(frame, ==, 3);
++    g_assert_true(xhci_next_event(x, &status, &control));
++    g_assert_cmpuint(TRB_GET_TYPE(control), ==, ER_TRANSFER);
++    g_assert_cmpuint(TRB_GET_CCODE(status), ==, CC_SUCCESS);
++    if (xhci_next_event(x, &status, &control)) {
++        g_assert_cmpuint(TRB_GET_CCODE(status), ==, CC_RING_OVERRUN);
++    }
++}
++
++static void capture_data(XHCITest *x, int fd, bool video)
++{
++    uint64_t ring = xhci_configure_ep(x, 3, EP_TYPE_ISOCH_IN,
++                                      video ? 0 : 3, video ? 3072 : 96);
++    size_t size = video ? 640 * 480 * 2 : 192;
++    g_autofree uint8_t *bytes = g_malloc(size);
++
++    memset(bytes, 0x5a, size);
++    capture_feed(fd, bytes, size);
++    capture_packet(x, ring, video, true);
++
++    /* Stop mid-frame / with one PCM packet queued, then resume. */
++    capture_control(x, 0x0b01, 0, 1, NULL, 0);
++    capture_state(fd, '0');
++    capture_control(x, 0x0b01, 1, 1, NULL, 0);
++    capture_state(fd, '1');
++    capture_packet(x, ring + 16, video, false);
++    if (video) {
++        camera_timing(x, fd, ring + 32);
++    }
++}
++
++static void test_capture(const void *opaque)
++{
++    const char *model = opaque;
++    XHCITest x;
++    int fd;
++    g_autofree char *dir = NULL;
++    g_autofree char *path = NULL;
++    g_autofree char *args = NULL;
++    uint8_t desc[10], product[] = { 10, 3, 'C', 0, 'a', 0, 'f', 0, 0xe9, 0 };
++    uint8_t serial[] = { 8, 3, 'G', 0, 'H', 0, '1', 0 };
++
++    if (!xhci_test_supported(model)) {
++        return;
++    }
++    dir = g_dir_make_tmp("capture-XXXXXX", NULL);
++    g_assert_nonnull(dir);
++    path = g_build_filename(dir, "media", NULL);
++    args = g_strdup_printf(
++        "-chardev socket,id=media,server=on,wait=off,path=%s "
++        "-device %s,chardev=media,serial=GH1,product-name=Café", path, model);
++    xhci_test_start(&x, args);
++    fd = capture_connect(path, '0');
++    capture_control(&x, 0x0680, 0x302, 0x409, desc, sizeof(product));
++    g_assert_cmpmem(desc, sizeof(product), product, sizeof(product));
++    capture_control(&x, 0x0680, 0x303, 0x409, desc, sizeof(serial));
++    g_assert_cmpmem(desc, sizeof(serial), serial, sizeof(serial));
++    capture_control(&x, 0x0900, 1, 0, NULL, 0); /* SET_CONFIGURATION */
++    if (!strcmp(model, "guesthouse-usb-camera")) {
++        camera_negotiate(&x);
++    }
++    capture_control(&x, 0x0b01, 1, 1, NULL, 0); /* SET_INTERFACE */
++    capture_state(fd, '1');
++    g_assert_cmpint(write(fd, "A", 1), ==, 1);
++    close(fd);
++    fd = capture_connect(path, '1');
++    capture_data(&x, fd, !strcmp(model, "guesthouse-usb-camera"));
++    capture_control(&x, 0x0900, 0, 0, NULL, 0);
++    capture_state(fd, '0');
++    capture_control(&x, 0x0900, 1, 0, NULL, 0);
++    capture_control(&x, 0x0b01, 1, 1, NULL, 0);
++    capture_state(fd, '1');
++    xhci_writel(&x, x.oper + XHCI_PORTSC(x.port), PORTSC_PP | PORTSC_PR);
++    capture_state(fd, '0');
++    close(fd);
++    xhci_test_end(&x);
++    g_assert_cmpint(rmdir(dir), ==, 0);
++}
++
+ int main(int argc, char **argv)
+ {
+     int ret;
+
+     g_test_init(&argc, &argv, NULL);
+
++    qtest_add_data_func("/xhci/pci/capture/mic", "guesthouse-usb-mic",
++                        test_capture);
++    qtest_add_data_func("/xhci/pci/capture/camera", "guesthouse-usb-camera",
++                        test_capture);
+     qtest_add_func("/xhci/pci/hotplug", test_xhci_hotplug);
+     qtest_add_func("/xhci/pci/unplug/finalize", test_xhci_unplug_finalize);
+     if (qtest_has_device("usb-uas")) {

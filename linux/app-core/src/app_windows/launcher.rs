@@ -154,7 +154,7 @@ fn icon_file(context: &Context, app_id: &str) -> PathBuf {
 
 /// A string value of a desktop file: backslash, newline, tab and carriage return are escaped, and
 /// the other control characters (a guest could send any) are left out.
-fn escape_value(text: &str) -> String {
+pub fn escape_value(text: &str) -> String {
     let mut out = String::new();
     for character in text.chars() {
         match character {
@@ -192,7 +192,7 @@ fn unescape_value(text: &str) -> String {
 /// rules reserve, with `"`, `` ` ``, `$` and `\` escaped there, and `%` doubled so it is no field code.
 /// The value escaping of the file itself then applies to the whole line, which is why a backslash that
 /// is in the program's path is four in the file.
-fn exec_word(word: &str) -> String {
+pub fn exec_word(word: &str) -> String {
     let word = word.replace('%', "%%");
     let reserved = " \t\n\"'\\><~|&;$*?#()`";
     if !word.chars().any(|character| reserved.contains(character)) {

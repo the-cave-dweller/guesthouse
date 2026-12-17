@@ -44,8 +44,10 @@ fn pci_from_snapshot_path(path: &Path) -> Option<String> {
 /// Where this machine's card's readings are published. They go by the address of the
 /// NVIDIA card it opens: the one the machine was given, or else setup's, as the daemon reads it.
 pub fn sensors_file(context: &Context, machine: &Machine) -> PathBuf {
-    let given = machine
-        .windows_card_address()
+    let active = crate::plugins::running_nvidia_card(context, machine);
+    let given = active
+        .as_deref()
+        .or_else(|| machine.windows_card_address())
         .filter(|_| matches!(machine.windows_maker(), Some(GpuMaker::Nvidia | GpuMaker::Intel)));
     let setup = read_setup(context);
     let setups = setup.get("card").and_then(|card| card.get("pci")).and_then(Value::as_str);

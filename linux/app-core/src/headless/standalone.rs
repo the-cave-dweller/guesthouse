@@ -118,7 +118,7 @@ fn daemon_steps(context: &Context, plan: &VmPlan, machine: &Machine) -> Result<(
         start = start.with_mirror();
     }
     if let Some(maker) = machine.windows_maker() {
-        start = start.on_card(maker, &machine.amd_gpu)?;
+        start = start.on_windows_card(maker, machine)?;
         if maker == GpuMaker::Amd {
             start = start.with_render_identity(plan.render_identity);
         }
@@ -161,6 +161,8 @@ fn notes(context: &Context, machine: &Machine) -> Vec<String> {
 }
 
 pub(super) fn command(context: &Context, machine: &Machine, out: &mut dyn Write) -> Result<()> {
+    let controls = crate::plugins::NvidiaControls::read(context, machine)?;
+    let machine = &controls.for_start(machine);
     let plan = plan(context, machine)?;
     // The QEMU this prints opens whatever the disk's header names.
     plan.checked_backing_files()?;

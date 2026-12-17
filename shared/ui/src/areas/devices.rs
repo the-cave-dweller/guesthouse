@@ -63,10 +63,22 @@ pub enum DevicesRow {
     /// A row of chips to choose one of, sent as `DevicesAction::Choose`.
     Choice(ChoiceVm<DevicesChoice>),
     Note(NoteVm<DevicesAction>),
+    /// A plugin's status and options, with its machine switch always in reach.
+    Plugin(PluginVm),
     /// A question asked in the card it is about, answered with `DevicesAction::Answer`.
     Question(QuestionVm),
     /// A text field with a button that takes what is typed, such as the machine's name.
     Field(FieldVm),
+}
+
+/// Keep the saved choice separate from the status text. A plugin can be enabled
+/// while its companion is stopped or its permissions need another review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginVm {
+    pub header: NoteVm<DevicesAction>,
+    pub on: bool,
+    pub can_edit: bool,
+    pub action: DevicesAction,
 }
 
 /// A text field on a row, with the button that takes what is typed (Enter does the same) and the
@@ -262,6 +274,7 @@ pub enum DevicesAction {
     PluginLog(String),
     /// Take one of the user's plugins off every machine and delete it; asks first.
     RemovePlugin(String),
+    RestorePluginSettings(String),
     /// Take what is typed in this field, from its button or Enter.
     Take(DevicesField),
 }

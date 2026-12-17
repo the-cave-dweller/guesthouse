@@ -134,6 +134,8 @@ pub struct Task<'a> {
     /// The RAM a GPU machine starts with this time, when less than its own is free. The machine keeps
     /// its own, so the next start asks for all of it again.
     pub ram_this_run: Option<u32>,
+    /// A full start freezes these settings across Windows reboots and driver refreshes.
+    nvidia: Option<crate::plugins::NvidiaControls>,
     /// The desktop on the card is still to be watched once the start is reported done.
     watch_after_start: bool,
     /// Windows is up with nobody signed in, so its desktop is set up once someone signs in.
@@ -158,6 +160,7 @@ impl<'a> Task<'a> {
             machine,
             error: String::new(),
             ram_this_run: None,
+            nvidia: None,
             watch_after_start: false,
             desktop_owed: false,
             auto: AutoStart::default(),
@@ -165,6 +168,13 @@ impl<'a> Task<'a> {
             tools_newer: None,
             #[cfg(test)]
             said: std::sync::Mutex::default(),
+        }
+    }
+
+    fn nvidia_controls(&self) -> Result<crate::plugins::NvidiaControls> {
+        match &self.nvidia {
+            Some(controls) => Ok(controls.clone()),
+            None => crate::plugins::NvidiaControls::read(self.context, &self.machine),
         }
     }
 
@@ -277,7 +287,8 @@ pub fn start(task: &mut Task) -> Result<()> {
     if task.machine.throwaway {
         clean_state::put_back_cut_short(task)?;
     }
-    let machine = task.machine.clone();
+    let controls = crate::plugins::NvidiaControls::read(task.context, &task.machine)?;
+    let machine = controls.for_start(&task.machine);
     if machine.has_gpu() {
         wait_for_memory(task);
     }
@@ -298,7 +309,10 @@ pub fn start(task: &mut Task) -> Result<()> {
         let plan = plan_for(task.context, &machine, Boot::Plain { iso: machine.iso.clone() });
         return task.host.start(&plan, &machine);
     }
+    // Snapshot the saved machine. Only the running task receives the override.
     auto_snapshot::before_start(task);
+    task.nvidia = Some(controls);
+    task.machine = machine.clone();
     boot(task)?;
     auto_snapshot::start_succeeded(task);
     crate::started_on::note(task);
@@ -395,6 +409,7 @@ fn start_gpu_vm_once(task: &mut Task) -> Result<PciIdentity> {
     let machine = task.machine_this_run();
     let mut plan = plan_for(task.context, &machine, Boot::Gpu);
     plan.driver_disc = nv_store::driver_disc_for_start(task);
+    plan.temporary_nvidia_card = task.nvidia.as_ref().is_some_and(|controls| controls.overrides_card());
     let started = task.host.start(&plan, &machine);
     if started.is_err() && task.pid().is_none() {
         // The daemon and shared memory are still there.
@@ -541,8 +556,12 @@ fn place_files_for_maker(task: &mut Task) -> Result<()> {
     }
     match task.machine.windows_maker() {
         Some(GpuMaker::Nvidia) => {
-            place_driver_files(task)?;
-            place_nvapi_wrapper(task)?;
+            if task.nvidia_controls()?.native_nvapi {
+                guest_files::place_native_driver_files(task)?;
+            } else {
+                place_driver_files(task)?;
+                place_nvapi_wrapper(task)?;
+            }
             place_profile_store(task)?;
             register_media_transforms(task)?;
             name_display(task)

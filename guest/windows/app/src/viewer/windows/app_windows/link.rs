@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, SetForegroundWindow};
 
 // A window is told of once its size has stood for a moment and its cell holds all of it. The dialog that opens a file
@@ -49,10 +48,10 @@ fn b(value: bool) -> &'static str {
 }
 
 // A window with no place yet (one that waits for the screen to grow, see Waiting) has no picture: the host shows it as covered.
-pub fn state_of(c: &Cell) -> &'static str {
+pub fn state_of(c: &Cell, lost: bool) -> &'static str {
     if c.iconic {
         "minimized"
-    } else if c.hidden || (!c.popup && !c.placed) {
+    } else if lost || c.hidden || (!c.popup && !c.placed) {
         "covered"
     } else {
         "shown"
@@ -60,7 +59,17 @@ pub fn state_of(c: &Cell) -> &'static str {
 }
 
 /// One cell as the layout gives it, with the radius of its corners (CornerOf) and the overlay's origin.
-pub fn cell_json(out: &mut String, c: &Cell, vx: i32, vy: i32, corner: i32) {
+#[allow(clippy::too_many_arguments)]
+pub fn cell_json(
+    out: &mut String,
+    c: &Cell,
+    vx: i32,
+    vy: i32,
+    corner: i32,
+    coverage: Option<&str>,
+    planes: bool,
+    lost: bool,
+) {
     out.push_str(&format!("{{\"id\":\"{}\"", c.src));
     out.push_str(&format!(",\"pid\":{}", c.pid));
     out.push_str(",\"exe\":");
@@ -93,35 +102,52 @@ pub fn cell_json(out: &mut String, c: &Cell, vx: i32, vy: i32, corner: i32) {
     out.push_str(&format!(",\"owner\":\"{owner}\""));
     let (rel_x, rel_y) = if c.has_rel { (c.rel_x, c.rel_y) } else { (0, 0) };
     out.push_str(&format!(",\"rel\":{{\"x\":{rel_x},\"y\":{rel_y}}}"));
-    out.push_str(&format!(",\"state\":\"{}\"", state_of(c)));
+    out.push_str(&format!(",\"state\":\"{}\"", state_of(c, lost)));
     out.push_str(&format!(",\"overflow\":{}", b(c.overflow)));
     out.push_str(&format!(",\"focus\":{}", b(c.fg)));
     out.push_str(&format!(",\"caption\":{{\"h\":{},\"buttons_w\":{}}}", c.caption_h, c.buttons_w));
     out.push_str(&format!(",\"resizable\":{}", b(!c.popup && (c.style & WS_THICKFRAME) != 0)));
     out.push_str(&format!(",\"corner\":{corner}"));
+    if planes && c.z > 0 {
+        super::planes::describe(out, c);
+    }
+    if let Some(mask) = coverage {
+        out.push_str(",\"coverage\":");
+        out.push_str(mask);
+    }
     out.push_str(&format!(",\"maximized\":{}}}", c.maximized));
 }
 
-// The radius of the rounded corners Windows 11 draws on a window, in pixels: 8 at 100 %, scaled with the window's dpi,
-// 4 for the small preference, none when maximized, when the program opts out, for a popup, or on a system that does not round.
+// Square() removes the DWM backdrop during capture. Report the original
+// radius to the host, preserving a program's own square-corner preference.
 fn corner_of(c: &Cell) -> i32 {
-    if c.popup || c.iconic {
+    if c.native_fullscreen {
+        return 0;
+    }
+    if c.iconic {
         return if c.popup { 0 } else { 8 };
     }
-    if is_zoomed(c.src) {
+    if !c.popup && is_zoomed(c.src) {
         return 0;
     }
-    // absent before Windows 11
-    let Some(preference) = dwm_int(c.src, DWMWA_WINDOW_CORNER_PREFERENCE) else { return 0 };
-    if preference == DWMWCP_DONOTROUND {
+    let preference =
+        if c.squared { Some(DWMWCP_DEFAULT) } else { dwm_int(c.src, DWMWA_WINDOW_CORNER_PREFERENCE) };
+    corner_radius(c, preference)
+}
+
+pub(super) fn corner_radius(c: &Cell, preference: Option<i32>) -> i32 {
+    let Some(pref) = preference else { return 0 };
+    // Chromium paints its own rounded menus on rectangular popup surfaces.
+    // Do not trim arbitrary video overlays, tooltips or child controls.
+    let menu = c.chromium_menu() || (c.popup && c.cls == "#32768");
+    if menu && (1..=64).contains(&c.menu_radius) {
+        return c.menu_radius;
+    }
+    if (c.popup || pref == DWMWCP_DONOTROUND) && !menu {
         return 0;
     }
-    // SAFETY: a plain query.
-    let mut dpi = unsafe { GetDpiForWindow(hwnd(c.src)) };
-    if dpi == 0 {
-        dpi = 96;
-    }
-    let radius = if preference == DWMWCP_ROUNDSMALL { 4.0 } else { 8.0 };
+    let radius = if pref == DWMWCP_ROUNDSMALL { 4.0 } else { 8.0 };
+    let dpi = if c.dpi == 0 { 96 } else { c.dpi };
     (radius * f64::from(dpi) / 96.0).round_ties_even() as i32
 }
 
@@ -169,17 +195,58 @@ pub fn still(c: &mut Cell, now: i64, ov_w: i32, ov_h: i32) -> bool {
     true
 }
 
+// The action strip and commands are separate WinUI windows. Publish
+// adjacent peers in the same layout when one is still measuring margins.
+// Never wait for an empty decoration, a submenu or another application.
+pub(super) fn measuring_peer(a: &Cell, b: &Cell, now: i64) -> bool {
+    if a.src == b.src
+        || a.pid == 0
+        || a.pid != b.pid
+        || a.cls != b.cls
+        || !a.independent_popup
+        || !b.independent_popup
+        || !a.command_surface()
+        || !b.command_surface()
+        || a.parent == 0
+        || a.parent != b.parent
+        || a.owner != b.owner
+        || !b.active
+        || b.hidden
+        || !b.placed
+        || b.in_done
+        || b.clear_wait != 0
+        || a.born_at.abs_diff(b.born_at) > 100
+        || now.saturating_sub(a.born_at) > 96
+    {
+        return false;
+    }
+    let (top, bottom) = if a.frame.t < b.frame.t { (a, b) } else { (b, a) };
+    let margin = (top.src_h / 2).clamp(2, 48) as u32;
+    top.src_h < bottom.src_h
+        && top.frame.l.abs_diff(bottom.frame.l) <= margin
+        && top.frame.r.abs_diff(bottom.frame.r) <= margin
+        && top.frame.b.abs_diff(bottom.frame.t) <= margin
+}
+
 /// The cells the layout tells of, in their order of coming.
 // A popup waits until its margins are known, and a window until it has had a place (see Waiting): one the host heard of
 // first with no place opened as a 1x1 host window, and stayed so (measured with Word).
 pub fn layout_cells(cells: &mut Cells, now: i64, ov_w: i32, ov_h: i32) -> Vec<Hwnd> {
     let mut list: Vec<(i32, Hwnd)> = Vec::new();
     for c in cells.values_mut() {
-        if c.active && c.in_done && c.id_settled && (c.popup || (c.ever_placed && still(c, now, ov_w, ov_h)))
+        if c.active
+            && c.in_done
+            && c.id_settled
+            && !c.player_placeholder()
+            && (c.popup || (c.ever_placed && still(c, now, ov_w, ov_h)))
         {
             list.push((c.order, c.src));
         }
     }
+    list.retain(|&(_, h)| {
+        let a = &cells[h];
+        !a.independent_popup || !a.command_surface() || !cells.values().any(|b| measuring_peer(a, b, now))
+    });
     // A popup goes only with the window it belongs to, directly or through other popups: one of a program with no
     // app window here (the shell's own tips and menus) would be a host popup with no window to hang on.
     loop {
@@ -187,7 +254,26 @@ pub fn layout_cells(cells: &mut Cells, now: i64, ov_w: i32, ov_h: i32) -> Vec<Hw
         let before = list.len();
         list.retain(|&(_, h)| {
             let c = &cells[h];
-            !(c.popup && (c.parent == 0 || !ids.contains(&c.parent)))
+            if !c.popup {
+                return true;
+            }
+            if c.parent == 0 || !ids.contains(&c.parent) {
+                return false;
+            }
+            // With a full desktop the on-site fallback already shows the
+            // entire menu in the owner. A second copy can slide or flip.
+            let parent = &cells[c.parent];
+            !(c.on_site
+                && !c.drag_image
+                && c.site_under == c.parent
+                && (c.live_value
+                    || c.separate_popup()
+                    || (c.cls.eq_ignore_ascii_case("tooltips_class32") && parent.player()))
+                && c.pid == parent.pid
+                && c.x >= parent.x
+                && c.y >= parent.y
+                && c.x + c.cell_w <= parent.x + parent.cell_w
+                && c.y + c.cell_h <= parent.y + parent.cell_h)
         });
         if list.len() == before {
             break;
@@ -197,6 +283,121 @@ pub fn layout_cells(cells: &mut Cells, now: i64, ov_w: i32, ov_h: i32) -> Vec<Hw
     list.into_iter().map(|(_, h)| h).collect()
 }
 
+// SetWindowPos parks asynchronously. While a dialog still straddles
+// the atlas, retain the last good buffers of intersected surfaces. Keep
+// their thumbnails alive so the first clean redraw can arrive immediately.
+fn displaced_dialog(c: &Cell, vx: i32, vy: i32) -> Option<(Hwnd, Rect)> {
+    if !super::place::system_dialog(c) || c.on_site {
+        return None;
+    }
+    let r = c.frame;
+    let l = r.l.saturating_sub(vx);
+    let t = r.t.saturating_sub(vy);
+    let b = r.b.saturating_sub(vy);
+    let right = r.r.saturating_sub(vx);
+    if l >= right
+        || t >= b
+        || (c.placed
+            && l == c.x
+            && t == c.y
+            && right <= c.x.saturating_add(c.cell_w)
+            && b <= c.y.saturating_add(c.cell_h))
+    {
+        return None;
+    }
+    Some((c.src, Rect { l, t, r: right, b }))
+}
+
+// A popup with no slot can straddle several packed windows. The viewer
+// can protect these crops once it knows the popup, but the first DWM
+// thumbnail is visible even while its margins are being measured.
+fn measuring_overlay(c: &Cell) -> Option<(Hwnd, Rect)> {
+    if !c.active
+        || !c.popup
+        || !c.on_site
+        || !c.placed
+        || c.hidden
+        || c.drag_image
+        || c.site_under == 0
+        || c.cell_w <= 0
+        || c.cell_h <= 0
+    {
+        return None;
+    }
+    Some((
+        c.site_under,
+        Rect { l: c.x, t: c.y, r: c.x.saturating_add(c.cell_w), b: c.y.saturating_add(c.cell_h) },
+    ))
+}
+
+fn contaminated(c: &Cell, (src, r): &(Hwnd, Rect)) -> bool {
+    !c.popup
+        && c.src != *src
+        && c.placed
+        && c.x < r.r
+        && c.y < r.b
+        && c.x.saturating_add(c.cell_w) > r.l
+        && c.y.saturating_add(c.cell_h) > r.t
+}
+
+#[test]
+fn picker_protects_only_foreign_crops_until_parked() {
+    let mut dialog = Cell {
+        src: 77,
+        active: true,
+        fg: true,
+        placed: true,
+        style: WS_CAPTION,
+        ex_style: WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        frame: Rect { l: 1584, t: 612, r: 2256, b: 1548 },
+        cell_w: 672,
+        cell_h: 936,
+        ..Cell::default()
+    };
+    let crop =
+        |src, x, y, cell_w, cell_h| Cell { src, x, y, cell_w, cell_h, placed: true, ..Cell::default() };
+    let region = displaced_dialog(&dialog, 0, 0).unwrap();
+    assert!(contaminated(&crop(1, 0, 0, 1820, 1170), &region));
+    assert!(contaminated(&crop(2, 1822, 1084, 1553, 983), &region));
+    assert!(!contaminated(&crop(3, 2256, 612, 500, 400), &region));
+    assert!(!contaminated(&crop(77, 1584, 612, 672, 936), &region));
+    assert!(displaced_dialog(&dialog, 1584, 612).is_none());
+    dialog.frame = Rect { l: 0, t: 0, r: 672, b: 936 };
+    assert!(displaced_dialog(&dialog, 0, 0).is_none());
+    dialog.ex_style |= WS_EX_NOACTIVATE;
+    assert!(displaced_dialog(&dialog, -45, 0).is_none());
+}
+
+#[test]
+fn popup_is_not_a_piece_of_the_neighbour_during_measurement() {
+    let mut menu = Cell {
+        src: 5,
+        active: true,
+        popup: true,
+        placed: true,
+        on_site: true,
+        site_under: 2,
+        x: 1422,
+        y: 53,
+        cell_w: 452,
+        cell_h: 1164,
+        ..Cell::default()
+    };
+    let r = measuring_overlay(&menu).unwrap();
+    let other =
+        |src, x, y, cell_w, cell_h| Cell { src, x, y, cell_w, cell_h, placed: true, ..Cell::default() };
+    assert!(contaminated(&other(1, 0, 0, 1820, 1170), &r));
+    assert!(!contaminated(&other(2, 1822, 0, 1805, 1082), &r));
+    assert!(contaminated(&other(3, 1822, 1084, 1553, 983), &r));
+    assert!(contaminated(&other(4, 0, 1172, 1680, 916), &r));
+    assert!(!contaminated(&menu, &r));
+    menu.drag_image = true;
+    assert!(measuring_overlay(&menu).is_none());
+    menu.drag_image = false;
+    menu.on_site = false;
+    assert!(measuring_overlay(&menu).is_none());
+}
+
 impl Helper {
     pub fn hello_line(&self) -> String {
         hello_line(&self.session, self.ov_w, self.ov_h, self.percent_now())
@@ -204,14 +405,72 @@ impl Helper {
 
     // Builds the layout from the current cells and, when something in it changed, sends the whole of it again.
     pub fn layout_step(&mut self) {
-        let list = layout_cells(&mut self.cells, now(), self.ov_w, self.ov_h);
+        let sampled_at = now();
+        let list = layout_cells(&mut self.cells, sampled_at, self.ov_w, self.ov_h);
         let mut core = format!("\"screen\":{},\"cells\":[", screen_json(self.ov_w, self.ov_h));
+        let coverage = self.current().is_some_and(|link| link.wants_coverage.load(Ordering::Relaxed));
+        let planes = self.desktop_kind == "normal"
+            && self.current().is_some_and(|link| link.wants_planes.load(Ordering::Relaxed));
+        let floating =
+            planes && self.current().is_some_and(|link| link.wants_floating.load(Ordering::Relaxed));
+        let accent = floating.then(super::planes::accent);
+        let mut room = 64 * 1024;
+        let mut query_limits = planes;
+        let mut occluders = Vec::new();
+        if planes {
+            occluders.extend(self.cells.values().filter_map(|c| {
+                if c.popup {
+                    measuring_overlay(c).filter(|_| !list.contains(&c.src))
+                } else {
+                    displaced_dialog(c, self.vx, self.vy)
+                }
+            }));
+        }
         for (i, &h) in list.iter().enumerate() {
             if i > 0 {
                 core.push(',');
             }
-            let c = &self.cells[h];
-            cell_json(&mut core, c, self.vx, self.vy, corner_of(c));
+            let c = &mut self.cells[h];
+            if planes {
+                super::planes::track_limits(c, sampled_at, &mut query_limits);
+            }
+            let observe = coverage && i < 32 && room > 0;
+            if observe {
+                super::coverage::refresh(c, sampled_at);
+            } else {
+                c.coverage = None;
+            }
+            // Title geometry remains useful even with all guest glass
+            // disabled. Never request a region mask just to locate a tab.
+            c.floating_accent = accent.filter(|_| i < 32 && super::planes::standard_frame(c));
+            let extended =
+                c.floating_accent.is_some() && c.caption_layout.is_none_or(|p| p[0] == 0 || p[1] == p[3]);
+            if planes && (observe || extended || (i < 32 && c.fg)) {
+                super::elements::observe(c, sampled_at, extended);
+            } else {
+                c.workspace = None;
+            }
+            let mask = if observe {
+                super::coverage::current(c).filter(|mask| {
+                    if mask.len() + 16 > room {
+                        return false;
+                    }
+                    room -= mask.len() + 16;
+                    true
+                })
+            } else {
+                None
+            };
+            cell_json(
+                &mut core,
+                c,
+                self.vx,
+                self.vy,
+                corner_of(c),
+                mask,
+                planes && i < 256,
+                self.overlay_health == OverlayHealth::Lost || occluders.iter().any(|r| contaminated(c, r)),
+            );
         }
         core.push(']');
         if core != self.last_core || self.seq == 0 {
@@ -337,7 +596,7 @@ impl Helper {
         let kind = text(r, "t");
         // A side connection looks and starts programs. What changes a window belongs to the driving connection.
         if link.side
-            && ["focus", "minimize", "restore", "resize", "close", "scale", "screen", "can"]
+            && ["focus", "minimize", "restore", "resize", "close", "scale", "screen", "can", "hit"]
                 .contains(&kind.as_str())
         {
             answer(link, n, false, &format!("a side connection cannot {kind} a window"));
@@ -363,7 +622,32 @@ impl Helper {
             "icon" => self.icon_of(link, n, r),
             "scale" => self.on_scale_request(link, n, r),
             "screen" => self.on_screen_request(link, n, r),
+            "hit" => self.point_answer(link, n, r),
+            "notices" | "dismiss-pin"
+                if link.side
+                    && self.desktop_kind == "normal"
+                    && self.current().is_some_and(|c| c.wants_planes.load(Ordering::Relaxed)) =>
+            {
+                use super::notices::Operation;
+                let op = if kind == "notices" {
+                    Operation::Read { after: num(r, "after", 0).max(0), other: text(r, "other") == "1" }
+                } else if let Ok(id) = u32::try_from(num(r, "id", -1)) {
+                    Operation::Dismiss { id, created: num(r, "created", 0) }
+                } else {
+                    return answer(link, n, false, "Missing pin request");
+                };
+                super::notices::request(link, n, op);
+            }
             "can" => {
+                // A fresh connection always starts with the original layout.
+                let planes = text(r, "planes") == "1";
+                link.wants_planes.store(planes, Ordering::Relaxed);
+                let files = planes && text(r, "filePreview") == "1";
+                link.wants_file_preview.store(files, Ordering::Relaxed);
+                link.wants_shell_preview.store(files && text(r, "shellPreview") == "1", Ordering::Relaxed);
+                let floating = planes && text(r, "floating") == "1";
+                link.wants_floating.store(floating, Ordering::Relaxed);
+                link.wants_coverage.store(text(r, "coverage") == "1", Ordering::Relaxed);
                 self.shared.host_maximizes.store(text(r, "maximize") == "True", Ordering::SeqCst);
                 answer(link, n, true, "");
             }
@@ -412,6 +696,18 @@ impl Helper {
                     answer(link, n, false, "the size is too small");
                     return;
                 }
+                if link.wants_planes.load(Ordering::Relaxed)
+                    && let Some([a, b, x, y]) = c.track
+                {
+                    let bounded =
+                        |v: i32, lo: i32, hi: i32| v.max(lo).min(if hi == 0 { i32::MAX } else { hi });
+                    if a > self.ov_w || b > self.ov_h || (a == x && b == y && x > 0 && y > 0) {
+                        answer(link, n, false, "window track limits prevent resizing");
+                        return;
+                    }
+                    p.w = bounded(p.w, a, x);
+                    p.h = bounded(p.h, b, y);
+                }
                 p.w = p.w.min(self.ov_w);
                 p.h = p.h.min(self.ov_h);
                 p.deadline = now + RESIZE_WAIT_MS;
@@ -441,6 +737,9 @@ impl Helper {
                 c.away_h = 0;
                 // Its cell is placed anew at once, not after the wait a user's drag gets.
                 c.move_at = now + 1;
+                c.want_w = 0;
+                c.want_h = 0;
+                c.host_size = link.wants_planes.load(Ordering::Relaxed).then_some((p.w, p.h, p.deadline));
             }
             _ => {}
         }

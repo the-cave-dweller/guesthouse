@@ -36,6 +36,9 @@ pub struct MachinePlugins {
     /// By plugin id.
     #[serde(default)]
     pub plugins: BTreeMap<String, Agreed>,
+    /// Uninstalled plugins retain only their typed values, never an access grant.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_settings: BTreeMap<String, BTreeMap<String, SettingValue>>,
     /// Plugins taken off the machine whose payload is still in its guest, by id. Guesthouse removes
     /// each from the guest at the machine's next start, then drops it from here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -102,7 +105,9 @@ impl MachinePlugins {
 
     /// The user said yes to the plugin as it is: it is on, with what it asks for, and keeps its values.
     pub fn agree(&mut self, manifest: &Manifest, folder_sha256: &str) {
-        let settings = self.plugins.remove(&manifest.id).map(|agreed| agreed.settings).unwrap_or_default();
+        let saved = self.saved_settings.remove(&manifest.id);
+        let settings =
+            self.plugins.remove(&manifest.id).map(|agreed| agreed.settings).or(saved).unwrap_or_default();
         let agreed = Agreed {
             enabled: true,
             version: manifest.version.clone(),
@@ -117,7 +122,11 @@ impl MachinePlugins {
     /// Takes the plugin off the machine. A plugin that installed a payload leaves it to be removed from
     /// the guest at the next start, or now, by the host, if the machine is running.
     pub fn take_off(&mut self, manifest: &Manifest) {
-        self.plugins.remove(&manifest.id);
+        if let Some(old) = self.plugins.remove(&manifest.id)
+            && !old.settings.is_empty()
+        {
+            self.saved_settings.insert(manifest.id.clone(), old.settings);
+        }
         if manifest.guest.windows.is_some() && !self.remove_from_guest.contains(&manifest.id) {
             self.remove_from_guest.push(manifest.id.clone());
         }
@@ -149,7 +158,11 @@ pub fn settings_now(
     machine: &MachinePlugins,
 ) -> BTreeMap<String, SettingValue> {
     let app_values = app.settings.get(&manifest.id);
-    let machine_values = machine.plugins.get(&manifest.id).map(|agreed| &agreed.settings);
+    let machine_values = machine
+        .plugins
+        .get(&manifest.id)
+        .map(|agreed| &agreed.settings)
+        .or_else(|| machine.saved_settings.get(&manifest.id));
     manifest
         .settings
         .iter()

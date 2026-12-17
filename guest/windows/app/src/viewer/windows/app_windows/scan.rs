@@ -24,6 +24,57 @@ pub fn top_windows() -> Vec<Hwnd> {
     list
 }
 
+// A system chooser may have no GW_OWNER, even when it disabled its caller.
+// Only admit an interactive top-level tool that actually took the foreground.
+// Menus, notifications, drag visuals and shell background windows stay filtered.
+pub(super) fn interactive_tool(style: i64, ex: i64, foreground: bool, admitted: bool) -> bool {
+    let required = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    (foreground || admitted)
+        && style & WS_CAPTION == WS_CAPTION
+        && style & WS_DISABLED == 0
+        && ex & required == required
+        && ex & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0
+}
+
+fn dialog_origin(cells: &Cells, dialog: Hwnd, now: i64) -> Option<(Hwnd, i32)> {
+    // Atlas coordinates are unrelated to interaction. Prefer the last active
+    // caller and keep its creation stamp so a recycled HWND cannot inherit it.
+    cells
+        .values()
+        .filter(|c| c.src != dialog && c.active && !c.popup && !c.iconic && c.dialog_origin.is_none())
+        .filter_map(|c| c.last_active_at.map(|at| (at, c)))
+        .filter(|(at, _)| (0..=1800).contains(&(now - at)))
+        .max_by_key(|(at, c)| (*at, c.style & WS_DISABLED != 0))
+        .map(|(_, c)| (c.src, c.stamp))
+}
+
+#[test]
+fn a_foreground_chooser_is_a_dialog_even_without_a_win32_owner() {
+    let tool = 0x200188;
+    let caption = 0x14c00000;
+    assert!(interactive_tool(caption, tool, true, false));
+    assert!(interactive_tool(caption, tool, false, true));
+    assert!(!interactive_tool(caption, tool, false, false));
+    for reject in [WS_EX_NOACTIVATE, WS_EX_TRANSPARENT] {
+        assert!(!interactive_tool(caption, tool | reject, true, false));
+    }
+    assert!(!interactive_tool(WS_POPUP, tool, true, false));
+    assert!(!interactive_tool(caption, WS_EX_TOOLWINDOW, true, false));
+    let mut cells = Cells::default();
+    for (src, at) in [(4, 1000), (6, 1150), (7, 1200)] {
+        cells.insert(Cell {
+            src,
+            stamp: 2,
+            active: true,
+            last_active_at: Some(at),
+            popup: src == 7,
+            ..Cell::default()
+        });
+    }
+    assert_eq!(dialog_origin(&cells, 12, 1250), Some((6, 2)));
+    assert_eq!(dialog_origin(&cells, 12, 3000), None);
+}
+
 pub fn is_known_popup_class(cls: &str) -> bool {
     let cls = cls.to_lowercase();
     POPUP_CLASS_PARTS.iter().any(|part| cls.contains(&part.to_lowercase()))
@@ -48,6 +99,56 @@ pub fn unregister_thumbnail(thumb: isize) {
     unsafe { DwmUnregisterThumbnail(thumb) };
 }
 
+// A borderless program can change its styles in several events on the
+// same HWND. Size alone also matches tool windows and shell overlays.
+pub(super) fn fullscreen_window(p: &Probe, previous: Option<&Cell>, desktop: Rect) -> bool {
+    !p.iconic
+        && p.owner == 0
+        && p.pid != 0
+        && desktop.r > desktop.l
+        && desktop.b > desktop.t
+        && p.frame == desktop
+        && p.style & (WS_POPUP | WS_CAPTION) == WS_POPUP
+        && p.ex & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) == 0
+        && !is_known_popup_class(&p.cls)
+        && (p.style & WS_SYSMENU != 0
+            || previous.is_some_and(|old| old.src == p.h && old.pid == p.pid && old.cls == p.cls && old.told))
+}
+
+impl Cell {
+    pub(super) fn surface_role(&mut self, p: &Probe, full: bool, now: i64, w: i32, h: i32) {
+        let popup = p.popup && !full;
+        let changed = self.popup != popup || self.native_fullscreen != full;
+        self.stray = p.stray && !full;
+        self.popup = popup;
+        self.native_fullscreen = full;
+        if changed || (!popup && !self.in_done) {
+            // A toplevel can never finish an outstanding popup measurement.
+            // Discard it, including placement against the old parent.
+            self.in_done = !popup;
+            self.in_at = now + INSET_FIRST_MS;
+            self.in_tries = 0;
+            self.have_cand = false;
+            self.clear_wait = 0;
+            self.in_l = 0;
+            self.in_t = 0;
+            self.in_r = 0;
+            self.in_b = 0;
+            self.pre_until = 0;
+            self.menu_radius = 0;
+            self.light = false;
+            self.placed = false;
+            self.on_site = false;
+            self.overflow = false;
+            self.move_at = 0;
+            self.host_size = None;
+            self.cell_w = self.src_w.min(w);
+            self.cell_h = self.src_h.min(h);
+            self.thumb_dirty = true;
+        }
+    }
+}
+
 impl Helper {
     // The program's file name, as the host lists it. Cached; the cache is dropped every 30 s so reused process ids are looked up again.
     pub fn exe_of(&mut self, pid: u32) -> String {
@@ -66,7 +167,7 @@ impl Helper {
     }
 
     // Decides whether a top-level window is one a cell is made for. Cheap tests first.
-    fn probe_window(&self, h: Hwnd) -> Option<Probe> {
+    fn probe_window(&self, h: Hwnd, foreground: bool, planes: bool) -> Option<Probe> {
         let iconic = is_iconic(h);
         if !is_window_visible(h) && !iconic {
             return None;
@@ -76,6 +177,20 @@ impl Helper {
             return None;
         }
         let cls = class_of(h);
+        // Notification presenters have no owner and can intersect any
+        // cell in the packed desktop. Never attach one as an app popup.
+        if planes
+            && (cls.eq_ignore_ascii_case("ToastWnd")
+                || cls.eq_ignore_ascii_case("ToastWindowClass")
+                || (matches!(
+                    cls.as_str(),
+                    "Windows.UI.Core.CoreWindow"
+                        | "XamlExplorerHostIslandWindow"
+                        | "Windows.UI.Composition.DesktopWindowContentBridge"
+                ) && file_name(&full_path_of(pid)).eq_ignore_ascii_case("ShellExperienceHost.exe")))
+        {
+            return None;
+        }
         if ALWAYS_SKIP.contains(&cls.as_str()) {
             return None;
         }
@@ -92,9 +207,16 @@ impl Helper {
         // A popup is a menu, tip or drop-down: a known class, or a window with no title bar that is a tool window,
         // never activates, or is an owned WS_POPUP. A heuristic.
         let popup = known || (!caption && (toolish || (owner != 0 && (st & WS_POPUP) != 0)));
-        // An unowned tool window is no app window. One that is a captionless WS_POPUP is a program's own drop-down (Word's
-        // dialogs have theirs so): a popup, which only a window of its own program may take (see ComputeParents).
         let stray = (ex & WS_EX_TOOLWINDOW) != 0 && owner == 0 && !known;
+        let dialog = stray
+            && planes
+            && interactive_tool(
+                st,
+                ex,
+                foreground,
+                self.cells.get(h).is_some_and(|c| c.active && !c.popup && c.pid == pid && c.cls == cls),
+            );
+        let stray = stray && !dialog;
         if stray && (caption || (st & WS_POPUP) == 0) {
             return None;
         }
@@ -113,13 +235,45 @@ impl Helper {
     pub fn scan(&mut self, now: i64) {
         self.last_scan = now;
         self.raise_overlay();
-        let list = top_windows();
+        let mut list = top_windows();
         let fg = foreground_window();
         let mut seen = std::collections::HashSet::new();
+        let planes = self.desktop_kind == "normal"
+            && self.current().is_some_and(|l| l.wants_planes.load(std::sync::atomic::Ordering::Relaxed));
+        // Some system surfaces aren't returned by EnumWindows. Only add the
+        // actual foreground dialog, after the same visibility and style checks.
+        if planes
+            && fg != 0
+            && !list.contains(&fg)
+            && let Some(p) = self.probe_window(fg, true, planes)
+            && interactive_tool(p.style, p.ex, true, false)
+        {
+            list.insert(0, fg);
+        }
+        let file_preview = planes
+            && self
+                .current()
+                .is_some_and(|l| l.wants_file_preview.load(std::sync::atomic::Ordering::Relaxed));
+        let shell_preview = file_preview
+            && self
+                .current()
+                .is_some_and(|l| l.wants_shell_preview.load(std::sync::atomic::Ordering::Relaxed));
         let mut z = 0;
+        let desktop = Rect { l: self.vx, t: self.vy, r: self.vx + self.ov_w, b: self.vy + self.ov_h };
         for h in list {
             z += 1;
-            let Some(p) = self.probe_window(h) else { continue };
+            let Some(p) = self.probe_window(h, h == fg, planes) else { continue };
+            let fresh = self.cells.get(h).is_none_or(|c| !c.active);
+            let origin = if fresh
+                && planes
+                && p.owner == 0
+                && !p.popup
+                && interactive_tool(p.style, p.ex, h == fg, false)
+            {
+                dialog_origin(&self.cells, h, now)
+            } else {
+                None
+            };
             if !self.cells.contains(h) {
                 // a window first seen minimized has no known size yet; it gets its cell when restored
                 if p.iconic {
@@ -137,11 +291,24 @@ impl Helper {
                 let c = &mut self.cells[h];
                 c.z = z;
                 c.fg = h == fg;
+                if fresh {
+                    c.dialog_origin = origin;
+                }
+                if c.fg && !p.popup {
+                    c.last_active_at = Some(now);
+                }
                 c.style = p.style;
                 c.ex_style = p.ex;
                 c.owner = p.owner;
-                c.popup = p.popup;
-                c.stray = p.stray;
+                let full = planes && fullscreen_window(&p, Some(c), desktop);
+                c.surface_role(&p, full, now, self.ov_w, self.ov_h);
+                c.update_popup_mode(planes, file_preview, now);
+                if !shell_preview || fresh {
+                    c.set_shell_source(0);
+                }
+                if shell_preview && c.drag_image && !c.host_file_preview() {
+                    c.set_shell_source(super::place::shell_drag_source(c.pid));
+                }
             }
             self.read_state(h, now);
             self.cells[h].loc_dirty = false;
@@ -151,8 +318,8 @@ impl Helper {
                 c.title_at = now;
                 c.name_dirty = false;
             }
-            if !self.cells[h].id_settled {
-                self.identify(h);
+            if self.cells[h].needs_identity(now) {
+                self.identify(h, now);
             }
             if !self.cells[h].popup {
                 self.keep_cured(h);
@@ -203,7 +370,7 @@ impl Helper {
             ..Cell::default()
         };
         self.cells.insert(c);
-        self.identify(p.h);
+        self.identify(p.h, now);
         let (ov_w, ov_h) = (self.ov_w, self.ov_h);
         let c = &mut self.cells[p.h];
         c.cls = p.cls.clone();
@@ -220,13 +387,14 @@ impl Helper {
         c.thumb_dirty = true;
         c.in_done = !c.popup;
         c.in_at = now + INSET_FIRST_MS;
+        c.schedule_rebind(now);
         c.src_w = sw;
         c.src_h = sh;
         c.cell_w = sw.min(ov_w);
         c.cell_h = sh.min(ov_h);
         let popup = c.popup;
+        self.read_caption(p.h);
         if !popup {
-            self.read_caption(p.h);
             self.cut_to_monitor(p.h);
             // "when it first appears": before it can be covered
             self.cure(p.h);
@@ -250,6 +418,7 @@ impl Helper {
         }
         // its place was given to another meanwhile: it is placed again
         let (popup, placed, x, y, w, height) = (c.popup, c.placed, c.x, c.y, c.cell_w, c.cell_h);
+        self.read_caption(h);
         if popup && placed && self.collides(h, popup, x, y, w, height) {
             self.cells[h].placed = false;
         }
@@ -293,7 +462,11 @@ impl Helper {
     pub fn read_state(&mut self, h: Hwnd, now: i64) {
         let sizes_guard_until = self.sizes_guard_until;
         let c = &mut self.cells[h];
-        c.iconic = is_iconic(h);
+        let iconic = is_iconic(h);
+        if c.iconic != iconic {
+            c.iconic = iconic;
+            c.thumb_dirty = true;
+        }
         c.cloaked = cloaked(h);
         // GetWindowRect says -32000 and the thumbnail size means nothing: keep the last values
         if c.iconic {
@@ -324,7 +497,26 @@ impl Helper {
         if let Some(w) = read {
             c.win = w;
         }
+        let placeholder = c.player_placeholder();
+        let previous_frame = c.frame;
         c.frame = dwm_rect(h, DWMWA_EXTENDED_FRAME_BOUNDS).unwrap_or(c.win);
+        // The frame can change before DWM reports a new source size.
+        c.thumb_dirty |= placeholder != c.player_placeholder();
+        if previous_frame != c.frame
+            && !c.popup
+            && (c.native_fullscreen
+                || (c.frame.l == self.vx
+                    && c.frame.t == self.vy
+                    && c.frame.r == self.vx + self.ov_w
+                    && c.frame.b == self.vy + self.ov_h))
+        {
+            // Location changes can arrive without a show or style event.
+            self.scan_due = true;
+        }
+        if c.drag_image && !c.host_file_preview() && c.frame != previous_frame {
+            c.placed = false;
+            c.thumb_dirty = true;
+        }
         let (mut sw, mut sh) = (0, 0);
         if c.thumb != 0
             && let Some((w, height)) = thumbnail_size(c.thumb)
@@ -346,6 +538,17 @@ impl Helper {
     // first seen and when its size changes, which is when a title bar changes.
     pub fn read_caption(&mut self, h: Hwnd) {
         let c = &mut self.cells[h];
+        // SAFETY: a read-only query. A disappearing window can return zero.
+        c.dpi = match unsafe { GetDpiForWindow(hwnd(c.src)) } {
+            0 => 96,
+            dpi => dpi,
+        };
+        c.caption_layout = None;
+        if c.popup {
+            c.caption_h = 0;
+            c.buttons_w = 0;
+            return;
+        }
         let (mut height, mut buttons) = (0, 0);
         // SAFETY: the info is a local of the size it says.
         let mut info: TITLEBARINFO = unsafe { std::mem::zeroed() };
@@ -358,15 +561,24 @@ impl Helper {
             height = 0.max(info.rcTitleBar.bottom - c.frame.t);
             if let Some(b) = dwm_rect(c.src, DWMWA_CAPTION_BUTTON_BOUNDS) {
                 buttons = 0.max(b.r - b.l);
+                // ClientToScreen measures how much of the caption is really
+                // outside the client area. Extended tabs can start at y=0.
+                // Report only measured DWM controls, never the estimate below.
+                let mut origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                // SAFETY: origin is a writable point, hwnd belongs to this scan.
+                if unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd(c.src), &mut origin) } != 0
+                {
+                    let dx = c.win.l - c.frame.l;
+                    let dy = c.win.t - c.frame.t;
+                    c.caption_layout = Some([origin.y - c.frame.t, b.l + dx, b.t + dy, b.r + dx, b.b + dy]);
+                }
             }
             // Store apps (Calculator, Settings) draw their title bar in a frame window that reports no button bounds. Without a width the
             // host's drag strip would cover the buttons, so the width is worked out from the style, as Windows' own buttons are 46 px
             // (at 100%) wide, and a little more is left for the border at the right.
             if buttons == 0 && (c.style & WS_SYSMENU) != 0 {
                 let count = 1 + if (c.style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) != 0 { 2 } else { 0 };
-                // SAFETY: a plain query.
-                let dpi = unsafe { GetDpiForWindow(hwnd(c.src)) } as i32;
-                buttons = (count * 46 + 8) * dpi / 96;
+                buttons = (count * 46 + 8) * c.dpi as i32 / 96;
             }
         }
         c.caption_h = height;

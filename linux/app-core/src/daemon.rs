@@ -51,6 +51,20 @@ impl DaemonStart {
         }
     }
 
+    /// The plugin chooses whether to report the board. It cannot supply the values.
+    pub(crate) fn on_windows_card(
+        mut self,
+        maker: GpuMaker,
+        machine: &crate::machine::Machine,
+    ) -> Result<Self> {
+        if maker == GpuMaker::Nvidia {
+            // The standalone command may later run in a shell with unrelated settings.
+            let value = if machine.report_board_ids { "1" } else { "0" };
+            self.environment.insert(card_choice::BOARD_IDS_VARIABLE.into(), value.into());
+        }
+        self.on_card(maker, &machine.amd_gpu)
+    }
+
     /// For a guest on the card at `pci`, which is `maker`'s. An NVIDIA card with no address is the one
     /// setup chose, which the daemon opens when it's told no other.
     pub fn on_card(self, maker: GpuMaker, pci: &str) -> Result<Self> {
@@ -176,7 +190,7 @@ const OWN_PREFIX: &str = "GUESTHOUSE_";
 fn passed_on(
     environment: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let left_out = [RAM_VARIABLE, WINDOW_VARIABLE, jail::VARIABLE];
+    let left_out = [RAM_VARIABLE, WINDOW_VARIABLE, jail::VARIABLE, card_choice::BOARD_IDS_VARIABLE];
     environment
         .filter(|(name, _)| {
             let Some(name) = name.to_str() else { return false };
@@ -270,12 +284,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_opted_in_nvidia_boot_reports_physical_board_ids() {
+        let scratch = Scratch::new();
+        let context = scratch_context(&scratch);
+        let mut machine = crate::machine::Machine::new("win", "Windows", "/disk", "/vars");
+        let start = DaemonStart::new(&context, slots::first(), "16G", None);
+        let for_boot = |machine: &crate::machine::Machine| {
+            start.clone().on_windows_card(GpuMaker::Nvidia, machine).unwrap()
+        };
+        let variable = card_choice::BOARD_IDS_VARIABLE;
+        assert_eq!(for_boot(&machine).environment.get(variable).map(String::as_str), Some("0"));
+        machine.report_board_ids = true;
+        assert_eq!(for_boot(&machine).environment.get(variable).map(String::as_str), Some("1"));
+        assert!(!start.environment.contains_key(variable));
+    }
+
+    #[test]
     fn the_daemon_gets_only_the_systems_variables_and_its_own() {
         let given = [
             ("PATH", "/usr/bin"),
             ("GH_TOKEN", "a secret"),
             ("SSH_AUTH_SOCK", "/run/user/1000/ssh"),
             ("GUESTHOUSE_VERBOSE", "1"),
+            (card_choice::BOARD_IDS_VARIABLE, "1"),
             ("GUESTHOUSE_JAIL", "off"),
             (RAM_VARIABLE, "/dev/shm/ram"),
         ];

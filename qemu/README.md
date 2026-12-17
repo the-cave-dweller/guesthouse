@@ -1,6 +1,7 @@
 # The QEMU patch
 
-Guesthouse needs some changes to QEMU. They're in `qemu-gpupv.patch`, on top of QEMU 11.1.3 (commit `005c61c0ef6f`).
+The Linux build applies `qemu-gpupv.patch`, `qemu-host-loopback.patch` and
+`apply-usb-capture.sh` to QEMU 11.1.3 (commit `005c61c0ef6f`).
 
 For a Windows guest, QEMU knows nothing about any GPU. It offers the guest the devices and VMBus channels it expects on Hyper-V, and passes every packet to a separate daemon over a socket.
 
@@ -24,6 +25,7 @@ ninja -C virgl-build install
 git clone --depth 1 --branch v11.1.3 https://gitlab.com/qemu-project/qemu.git
 cd qemu
 git am /path/to/qemu-gpupv.patch /path/to/qemu-host-loopback.patch
+sh /path/to/apply-usb-capture.sh "$PWD"
 mkdir build && cd build
 PKG_CONFIG_PATH="$PWD/../../virgl/lib/pkgconfig" ../configure --target-list=x86_64-softmmu --enable-kvm \
   --enable-slirp --enable-dbus-display --enable-pipewire --audio-drv-list=pipewire --enable-libusb \
@@ -37,6 +39,52 @@ cp hw/misc/nvfwd/nvfwd-sensord ../../virgl/libexec/virgl_render_server .
 You'll need QEMU's usual build dependencies. A release comes with QEMU built, so this is only for building it yourself.
 
 To run this QEMU yourself, with the daemon beside it, see [standalone](../docs/standalone.md).
+
+## USB capture on a Linux host
+
+`apply-usb-capture.sh` reuses the USB device sources in the Mac host's patches
+`0016` and `0017`. The Linux patch adds demand reporting and per-device USB
+labels. Keep the script with its sibling patches when building manually.
+Neither model opens a host device. Each uses its own full-duplex socket
+`chardev`, an optional UTF-8 `product-name` (1 to 126 UTF-16 code units) and
+the usual USB `serial` property. Use a stable ASCII serial per virtual input.
+
+| Model | Bytes the producer sends |
+| --- | --- |
+| `guesthouse-usb-mic` | 48 kHz mono signed 16-bit little-endian PCM |
+| `guesthouse-usb-camera` | 640 × 480 packed YUY2 at 30 fps, 614400 bytes per frame |
+
+On a high-speed port the camera offers 640 × 480 at 30 fps. Each
+microframe carries up to three 1024-byte transactions, including a
+two-byte UVC header per payload. A full-speed hub selects 160 × 120 at
+10 fps. The producer always sends complete 640 × 480 frames and QEMU
+handles downsampling.
+
+QEMU sends one ASCII byte when a producer connects and whenever USB streaming
+changes. `1` requests media and `0` stops it. Treat EOF as a stop. The producer
+must also check the user's permission. The media stream has no headers.
+On a stop, finish any partial sample or frame with padding or close the
+socket. Reconnecting starts a new sample or frame boundary.
+
+The Linux release build checks for both models in the staged binary. To
+check a local build, run `./qemu-system-x86_64 -no-user-config -nodefaults -device help | grep guesthouse-usb`.
+Both model names must appear. This command enumerates models without
+starting a guest or opening a camera or microphone.
+
+Run the synthetic USB tests from the QEMU build directory with
+`ninja tests/qtest/usb-hcd-xhci-test` followed by
+`QTEST_QEMU_BINARY="$PWD/qemu-system-x86_64" tests/qtest/usb-hcd-xhci-test -p /x86_64/xhci/pci/capture`.
+
+To exercise the permission, hotplug and revocation paths together, run
+this test from the Guesthouse checkout. Use a QEMU build with the qtest
+accelerator. It uses a private machine with no guest OS or capture devices
+on the host.
+
+```sh
+GUESTHOUSE_QTEST_QEMU=/path/to/build/qemu-system-x86_64 \
+GUESTHOUSE_QTEST_BIOS=/path/to/qemu/pc-bios \
+cargo test --locked --lib -p guesthouse-app-core virtual_media_qemu_roundtrip -- --ignored
+```
 
 ## The host's loopback
 

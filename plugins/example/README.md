@@ -18,18 +18,40 @@ example itself is under Guesthouse's licence, GPL-2.0-or-later, as the rest of t
 
 ## Making it
 
-The repo holds the sources, so `plugin.toml` has no SHA-256 for the service yet. `pack.sh` builds the
-service for Windows, which needs Rust's `x86_64-pc-windows-gnu` target and MinGW, and makes the plugin
-as you add it, with the SHA-256 written in:
+From the repository root, build the example using Rust's
+`x86_64-pc-windows-gnu` target and MinGW. The source manifest contains a
+placeholder hash. The build script writes the service's actual SHA-256 in
+the packaged manifest. Install the output folder on a test system.
 
-```
+```sh
 plugins/example/pack.sh
 guesthouse-vm plugins install target/plugins/example
-guesthouse-vm plugins enable MACHINE example --yes
+guesthouse-vm plugins enable MACHINE example
 ```
 
-A machine that runs already has its program at once, and its serial port and service from its next
-start. `guesthouse-vm plugins logs MACHINE example` shows what the program printed.
+Replace `MACHINE` with a Windows machine ID. On first use the last command
+stops for review. Check the requested access, including the Windows service
+running as SYSTEM. If you approve, use the command printed by Guesthouse.
+Replace `HASH` below with the 64 hexadecimal characters it displayed for
+the installed folder. The service file's SHA-256 covers only that file.
+
+```sh
+guesthouse-vm plugins enable MACHINE example --yes --sha256 HASH
+guesthouse-vm plugins list MACHINE --json
+```
+
+A running machine can start the Linux program immediately. The serial port
+and service require a full shutdown and start. Once Windows has started,
+try changing the greeting and check the log for the reply.
+
+```sh
+guesthouse-vm plugins set MACHINE example greeting "Hello from Linux"
+guesthouse-vm plugins logs MACHINE example
+```
+
+[Updating Guesthouse](../../docs/plugins.md#updating-an-installation) keeps
+the existing approval for an unchanged package. If you rebuild and replace
+the service, review any new digest before re-enabling the example.
 
 ## Tests
 

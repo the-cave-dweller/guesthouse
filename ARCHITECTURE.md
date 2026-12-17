@@ -28,7 +28,7 @@ mac/       the Mac host: the GPUI app, host (its Rust core), pvg-host (the graph
            (what its helpers share) and vdec (the video decoder)
 guest/     what runs in a guest: windows/ and linux/ (the files that go into one), drivers/, android/,
            and the crates share, p9, nvapi-shim and scripts
-plugins/   example/, a plugin to start from, with its Windows service's crate
+plugins/   Windows/ catalog and example/ with a Windows service
 ```
 
 A crate's folder name drops its host's word (`windows/app` is `app-windows`'s folder); its package name is unchanged. They're listed here from the bottom up. Each depends only on crates above it in this list.
@@ -306,9 +306,61 @@ On Wayland the viewer shows the frames on a surface of its own over the window (
 
 ## Plugins
 
-Plugins are `plugins/` in `app-core`, on `guesthouse-plugins-core`: programs anyone can write that work beside a machine, each a folder with a `plugin.toml`, from the app's own `plugins/` or the user's `~/.config/guesthouse/plugins/`. A machine runs only the plugins the user turned on for it and agreed to as they are, which `plugins.json` beside `machine.json` keeps, with each folder's SHA-256 at the time. `guesthouse-plugin-host` runs them for a running machine, a program of its own per machine as `guesthouse-remote-view` is: a start starts it once the final desktop is up, every stop path ends it, and it ends by itself once the machine is off. For each plugin it serves a `SOCK_SEQPACKET` socket in the slot's notes folder and starts the plugin's program in a process group of its own with the socket in its environment, or waits for a program the user starts (`run = "external"`). It keeps the program's output in the state folder's `plugin-logs/`, starts one that stopped again after 1, 5 and then 30 seconds, and leaves it off after three stops in two minutes. Only this user may connect, and to a plugin whose program it started, only that program's process group. The plugin speaks first, and hears what it was granted only once it has said who it is. The events a plugin subscribes to come from looks at the machine as `guesthouse-vm events` takes them; the agent, QEMU's monitor, a token and the machine's files are never a plugin's. A plugin's guest ports are QEMU's words from the start on (`vm_args/plugin_ports.rs`), so every QEMU a start runs has them: a TCP port a forward on the private link from a port QEMU picks, which the host reads from the monitor and tells the plugin, and a serial port a port of a virtio-serial device in slot 0x1c, beside the agent's, whose socket in the run folder the host connects to and hands the plugin once its listener is the machine's QEMU. `actions/plugin_firewall.rs` keeps Windows' firewall rules for the TCP ports at each start, from `guest/windows/plugin-firewall.ps1` with the rules as data. A plugin's Windows payload is the start's too, through the agent, never the plugins' program's (`plugins/payloads.rs`): `guest/windows/plugin-payload.ps1`, with the payloads as data, says which the guest lacks by a digest of all their manifest says, their files go as any big file goes to the guest, and then it installs those, checking each file's SHA-256, and takes out every payload no plugin on the machine wants any more, in folders of their own outside Guesthouse's. A plugin turned off or removed while the machine runs is taken out of the guest at once. Each start gives every payload the guest has a new key, which the guest keeps for SYSTEM, administrators and the plugin's service, and the host in the slot's plugins folder for the plugin's hello. The plugins' other requests are the host's (`plugins/requests.rs`), each the code the app and `guesthouse-vm` run, behind the host's own checks: a connection to the machine's mirror, which the daemon serves for a Windows machine that runs a plugin granted `watch-screen` and which one plugin holds at a time, `pin`'s move, `usb`'s attach and detach for the devices the manifest lists, and the screen started with `--fullscreen` and `--output`, which an open screen hears in `Activate`'s platform data. The host does one at a time, at most 30 a minute for each plugin. The Plugins card and `guesthouse-vm plugins` turn a plugin on, saying first what it asks for, and a running host sees the machine's file change and starts or ends it.
+The [plugin API](docs/plugins.md) covers the manifest, settings, permissions,
+[link protocol](docs/plugins.md#the-link) and Windows payloads. The Linux host
+supports settings-only controls, programs it starts, external programs and
+guest payloads. A host program runs as the user in a separate process.
+The [Windows catalog](plugins/Windows/) groups packages for Windows guests.
 
-The contract a plugin is written against is [docs/plugins.md](docs/plugins.md): the manifest, the capabilities, the link's messages and the payload, versioned by the manifest's `api` and the hellos' `v`, with `shared/plugins`' golden files holding every message's bytes. A plugin is only ever a process that speaks JSON on a socket and gets descriptors through it, so it can be written in any language, and nothing of a plugin loads into Guesthouse, which has no stable interface for a library to load into and keeps each jail as it is. What a plugin may ask for is built from features that stand alone, each with a command of its own that anyone can use without plugins: `guesthouse-vm events`, `pin` and `usb`, the mirror socket, and the screen's `--fullscreen` and `--output`. A new capability is one more of those: its word and its sentence in `shared/plugins`' `capability.rs`, its request in the link's messages, and what the host does in `plugins/requests.rs`. `plugins/example` is a plugin to start from: a program in Python and a Windows service in Rust (`echo-service`), neither using anything of Guesthouse's, held to this build by `shared/plugins`' `example` test.
+### Installation and approval
+
+`shared/plugins` validates folders and archives before replacement. A user
+copy in `~/.config/guesthouse/plugins/` takes priority over a bundled copy.
+The machine's `plugins.json` stores the enabled state, approved capabilities,
+folder digest and machine settings. Application settings live in
+`plugin-settings.json` under the configuration directory. An unchanged plugin
+keeps its approval across host upgrades. A changed package waits for review.
+The [version and upgrade checks](docs/plugins.md#versions) cover both cases.
+
+### Host lifecycle
+
+`linux/app-core/src/plugins/` selects approved packages. Startup code can
+read settings for the NVIDIA GPU-PV extension without a companion.
+The host starts `guesthouse-plugin-host`
+per running machine after startup. It tracks changes in enabled programs,
+manages process groups and restarts, and writes output to `plugin-logs/`.
+
+Each program has a private `SOCK_SEQPACKET` socket in the slot's notes folder.
+The host checks peer credentials and, for a program it launched, the process
+group. The program sends its hello first. `serve.rs` checks identity,
+subscriptions and grants. The host handles approved requests one at a time.
+`requests.rs` dispatches actions, `memory.rs` manages the memory controller
+and `scheduling.rs` tracks temporary Linux scheduling changes per connection.
+A saved grant survives a normal disconnect. A scheduling change is released
+on disconnect when the worker still has the policy the host applied.
+
+### Guest integration
+
+`vm_args/plugin_ports.rs` configures QEMU ports at startup. A TCP port uses a
+loopback forward. A serial port uses virtio-serial, and the host checks the
+listener before passing the connection. `actions/plugin_firewall.rs` reconciles
+declared Windows firewall rules through `guest/windows/plugin-firewall.ps1`.
+The guest agent remains under host control.
+
+`plugins/payloads.rs` and `guest/windows/plugin-payload.ps1` compare the declared
+payload with guest state at startup, including after a snapshot restore. They
+verify file hashes and manage the service, session entry and private folders.
+A new key is issued at each start. Removal of managed files can wait for the
+next start. An external installer can leave changes requiring its own uninstaller.
+
+### Extending the API
+
+For a new live action, define the capability and consent text in
+`shared/plugins/src/capability.rs`, add typed messages under `shared/plugins/src/link/`
+and implement host validation, cleanup and tests. Preserve existing v1 packets
+and avoid sending new data to peers that have not requested it. Keep a host
+extension's version independent of the manifest API. The [two-sided example](plugins/example/)
+exercises the link without importing the host library.
 
 ## What the hosts share
 

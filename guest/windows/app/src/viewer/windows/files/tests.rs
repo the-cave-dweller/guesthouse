@@ -185,7 +185,7 @@ struct StandIn {
     state: AtomicU8,
     abandoned: AtomicBool,
     offered: Mutex<Option<PathBuf>>,
-    caught: Mutex<Option<Vec<PathBuf>>>,
+    caught: Mutex<Option<Caught>>,
     shown_catcher: AtomicU32,
     hidden_catcher: AtomicU32,
 }
@@ -220,7 +220,7 @@ impl Desk for StandIn {
     fn hide_catcher(&self) {
         self.hidden_catcher.fetch_add(1, Ordering::SeqCst);
     }
-    fn caught(&self) -> Option<Vec<PathBuf>> {
+    fn caught(&self) -> Option<Caught> {
         self.caught.lock().unwrap().clone()
     }
     fn forget_caught(&self) {}
@@ -316,7 +316,7 @@ fn the_host_gets_the_files_of_a_drag_it_caught_and_no_others() {
 
     let dragged = scratch("dragged");
     fs::write(dragged.join("a.txt"), "the contents").unwrap();
-    *helper.desk.caught.lock().unwrap() = Some(vec![dragged.join("a.txt")]);
+    *helper.desk.caught.lock().unwrap() = Some(Caught::Files(vec![dragged.join("a.txt")]));
     assert_eq!(ask_text(helper.port, "catch 1000\n"), format!("files\nfile 12 {}\n", wire::pack("a.txt")));
     assert_eq!(ask_text(helper.port, &format!("get {}\n", wire::pack("a.txt"))), "ok 12\nthe contents");
     assert_eq!(ask_text(helper.port, &format!("get {}\n", wire::pack("b.txt"))), "gone\n");
@@ -393,4 +393,15 @@ fn only_the_host_with_the_key_is_answered() {
         let _ = fs::remove_dir_all(&running.root);
         let _ = fs::remove_dir_all(&running.desktop);
     }
+}
+
+#[test]
+fn previews_are_opt_in_and_release_the_catcher_immediately() {
+    let helper = start(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    *helper.desk.caught.lock().unwrap() = Some(Caught::Text);
+    assert_eq!(ask_text(helper.port, "catch 60\n"), "none\n");
+    assert_eq!(ask_text(helper.port, "catch 60 preview\n"), "text\n");
+    *helper.desk.caught.lock().unwrap() = Some(Caught::Other);
+    assert_eq!(ask_text(helper.port, "catch 60 preview\n"), "item\n");
+    assert_eq!(helper.desk.hidden_catcher.load(Ordering::SeqCst), 3);
 }

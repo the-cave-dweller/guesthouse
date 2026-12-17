@@ -33,9 +33,6 @@ pub const CELL_GAP: i32 = 2;
 pub const ALPHA_FOR_CURE: u8 = 254;
 pub const SRCCOPY: u32 = 0x00CC_0020;
 pub const CAPTUREBLT: u32 = 0x4000_0000;
-pub const SHADOW_MAX_LUM: i32 = 90;
-pub const STEP_LUM: i32 = 12;
-pub const INSET_MAX: usize = 40;
 // a popup whose picture over the overlay's dark is at least this bright is a light one (Back)
 pub const LIGHT_MIN_LUM: i64 = 110;
 pub const INSET_FIRST_MS: i64 = 60;
@@ -110,8 +107,12 @@ pub fn now() -> i64 {
 // ================================================================ State
 #[derive(Default, Clone, Debug)]
 pub struct Cell {
+    pub(super) workspace: Option<super::elements::Workspace>,
+    pub coverage: Option<super::coverage::Sample>,
     pub src: Hwnd,
     pub thumb: isize,
+    pub rebind_at: i64,
+    pub rebind_checks: u8,
     // where the window was before the helper first moved it
     pub has_orig: bool,
     pub orig_l: i32,
@@ -132,6 +133,8 @@ pub struct Cell {
     pub app_pid: u32,
     pub id_tries: i32,
     pub id_settled: bool,
+    // Frame hosts can finish laying out before their application's child exists.
+    pub identity_due: Option<i64>,
     pub style: i64,
     pub ex_style: i64,
     // direct owner window (0 = none)
@@ -143,6 +146,14 @@ pub struct Cell {
     pub parent: Hwnd,
     // for windows: the nearest owner that is an app window here (a dialog's program window)
     pub owner_cell: Hwnd,
+    pub independent_popup: bool,
+    pub translate_popup: bool,
+    pub live_value: bool,
+    pub drag_image: bool,
+    // Root containing the focused shell view at the start of a file drag.
+    pub shell_source: Hwnd,
+    pub native_fullscreen: bool,
+    pub host_size: Option<(i32, i32, i64)>,
     // popup frame origin minus parent frame origin
     pub has_rel: bool,
     pub rel_x: i32,
@@ -153,6 +164,9 @@ pub struct Cell {
     pub iconic: bool,
     pub cloaked: bool,
     pub fg: bool,
+    pub last_active_at: Option<i64>,
+    // Presentation parent only. Never replace the native owner or the hit-test target.
+    pub dialog_origin: Option<(Hwnd, i32)>,
     // 1 = top of the z-order
     pub z: i32,
     // size of the window's picture (what DWM thumbnails)
@@ -217,8 +231,16 @@ pub struct Cell {
     pub thumb_dirty: bool,
     pub thumb_applied: bool,
     pub title_at: i64,
+    // GetDpiForWindow can differ between apps on the same display.
+    // Refresh it with the title metrics, including after a display change.
+    pub dpi: u32,
     // what Windows says of the title bar; 0 when it cannot be known
     pub caption_h: i32,
+    pub floating_accent: Option<u32>,
+    pub track: Option<[i32; 4]>,
+    pub track_due: i64,
+    pub track_dpi: u32,
+    pub caption_layout: Option<[i32; 5]>,
     pub buttons_w: i32,
     pub park_tries: i32,
     pub park_after: i64,
@@ -228,6 +250,7 @@ pub struct Cell {
     pub in_t: i32,
     pub in_r: i32,
     pub in_b: i32,
+    pub menu_radius: i32,
     pub in_done: bool,
     pub in_at: i64,
     pub in_tries: i32,
@@ -370,6 +393,11 @@ pub struct Link {
     pub side: bool,
     // it has been told hello: nothing is sent on it before (Greet)
     greeted: AtomicBool,
+    pub wants_coverage: AtomicBool,
+    pub wants_planes: AtomicBool,
+    pub wants_floating: AtomicBool,
+    pub wants_file_preview: AtomicBool,
+    pub wants_shell_preview: AtomicBool,
 }
 
 impl Link {
@@ -380,6 +408,11 @@ impl Link {
             wake: Condvar::new(),
             side,
             greeted: AtomicBool::new(false),
+            wants_coverage: AtomicBool::new(false),
+            wants_planes: AtomicBool::new(false),
+            wants_floating: AtomicBool::new(false),
+            wants_file_preview: AtomicBool::new(false),
+            wants_shell_preview: AtomicBool::new(false),
         }
     }
 
@@ -487,6 +520,26 @@ pub struct LaunchJob {
     pub args: String,
 }
 
+// Report loss only after a failed repaint. Keep arranging and drawing
+// thumbnails so a fresh frame can restore the same windows in place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlayHealth {
+    Ready,
+    Retry,
+    Lost,
+}
+
+impl OverlayHealth {
+    pub fn observe(self, visible: Option<bool>) -> Self {
+        match (self, visible) {
+            (Self::Lost, None) => Self::Lost,
+            (_, None | Some(true)) => Self::Ready,
+            (Self::Ready, Some(false)) => Self::Retry,
+            (_, Some(false)) => Self::Lost,
+        }
+    }
+}
+
 /// The helper: what the C# class AppWindows held, the overlay's handle in place of the form.
 pub struct Helper {
     pub hwnd: Hwnd,
@@ -514,6 +567,7 @@ pub struct Helper {
     pub seq: i32,
     pub work_due: i64,
     pub last_top: i64,
+    pub overlay_health: OverlayHealth,
     pub last_scan: i64,
     pub scan_due: bool,
     pub shut_down: bool,
@@ -583,6 +637,7 @@ impl Helper {
             seq: 0,
             work_due: 0,
             last_top: 0,
+            overlay_health: OverlayHealth::Ready,
             last_scan: 0,
             scan_due: true,
             shut_down: false,

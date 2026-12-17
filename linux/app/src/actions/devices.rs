@@ -78,6 +78,10 @@ pub enum Asked {
         sha256: String,
     },
     /// Take one of the user's plugins off every machine and delete it.
+    RestorePluginSettings {
+        id: String,
+        name: String,
+    },
     RemovePlugin {
         id: String,
         name: String,
@@ -100,6 +104,7 @@ pub enum DevicesMsg {
     /// A line went to the log; nothing to do.
     Logged,
     Plugins(Box<plugins::PluginFacts>),
+    Requirements(String, guesthouse_app_core::plugins::RequiredSettings),
     /// A plugin was added, turned on or off, or removed: what to say, or why it wasn't.
     PluginChanged(Result<String, String>),
     PluginZip(String, Result<Box<guesthouse_plugins_core::archive::Package>, String>),
@@ -237,6 +242,7 @@ pub fn act(app: &mut App, action: DevicesAction) {
         | DevicesAction::AddPluginZip
         | DevicesAction::PluginOn(_)
         | DevicesAction::PluginOff(_)
+        | DevicesAction::RestorePluginSettings(_)
         | DevicesAction::RemovePlugin(_)
             if app.areas.devices.plugins.changing => {}
         DevicesAction::PluginMenu(plugin) => plugins::toggle_menu(app, &machine, plugin),
@@ -245,6 +251,7 @@ pub fn act(app: &mut App, action: DevicesAction) {
         DevicesAction::PluginOn(plugin) => plugins::turn_on(app, &machine, &plugin),
         DevicesAction::PluginOff(plugin) => plugins::switch(app, &machine, &plugin, false, None),
         DevicesAction::PluginLog(plugin) => plugins::open_log(app, &machine, &plugin),
+        DevicesAction::RestorePluginSettings(plugin) => plugins::ask_restore(app, &machine, &plugin),
         DevicesAction::RemovePlugin(plugin) => plugins::ask_remove(app, &machine, &plugin),
         _ => {}
     }
@@ -351,6 +358,7 @@ fn answered(app: &mut App, yes: bool) {
         Asked::AttachInUse(device) => usb::change(app, &machine, device, true),
         Asked::InstallZip { sha256, .. } => plugins::install_zip(app, &machine, &sha256),
         Asked::PluginConsent { id, sha256, .. } => plugins::switch(app, &machine, &id, true, Some(sha256)),
+        Asked::RestorePluginSettings { id, .. } => plugins::restore(app, &machine, id),
         Asked::RemovePlugin { id, .. } => plugins::remove(app, id),
     }
 }
@@ -400,6 +408,7 @@ pub fn took(app: &mut App, msg: DevicesMsg) {
         DevicesMsg::AppOpened(app_id, done) => apps::opened(app, &app_id, done),
         DevicesMsg::Logged => {}
         DevicesMsg::Plugins(facts) => plugins::took(app, *facts),
+        DevicesMsg::Requirements(id, required) => plugins::took_requirements(app, id, required),
         DevicesMsg::PluginZip(id, result) => plugins::review_zip(app, id, result),
         DevicesMsg::PluginChanged(done) => plugins::changed(app, done),
         DevicesMsg::UsbChanged(done) => {

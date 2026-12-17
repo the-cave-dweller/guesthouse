@@ -24,10 +24,16 @@ pub enum Capability {
     ShowScreen,
     /// Ask for bounded changes to a running guest's memory through the host.
     AdjustMemory,
+    /// Bounded, reversible Linux scheduling of this VM's vCPU threads.
+    ScheduleVcpus,
+    /// Best-effort I/O scheduling for workers of this VM.
+    ScheduleIo,
+    /// One emulated microphone and one emulated camera. No access to physical USB.
+    VirtualMedia,
 }
 
 impl Capability {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Events,
         Self::WatchScreen,
         Self::GuestPort,
@@ -36,6 +42,9 @@ impl Capability {
         Self::UsbDevices,
         Self::ShowScreen,
         Self::AdjustMemory,
+        Self::ScheduleVcpus,
+        Self::ScheduleIo,
+        Self::VirtualMedia,
     ];
 
     /// The word a manifest and the link use for it.
@@ -47,8 +56,11 @@ impl Capability {
             Self::GuestInstall => "guest-install",
             Self::MoveVcpus => "move-vcpus",
             Self::UsbDevices => "usb-devices",
+            Self::VirtualMedia => "virtual-media",
             Self::ShowScreen => "show-screen",
             Self::AdjustMemory => "adjust-memory",
+            Self::ScheduleVcpus => "schedule-vcpus",
+            Self::ScheduleIo => "schedule-io",
         }
     }
 
@@ -65,8 +77,13 @@ impl Capability {
             Self::GuestPort => "can talk to its own program in the guest",
             Self::GuestInstall => "installs its own program in Windows",
             Self::MoveVcpus => "moves the machine's virtual CPUs between this PC's cores",
+            Self::VirtualMedia => "can send microphone and camera streams to virtual USB devices in Windows",
             Self::UsbDevices => "gives the machine USB devices from its list, and takes them back",
             Self::ShowScreen => "opens the machine's screen, and can make it fill a monitor",
+            Self::ScheduleVcpus => {
+                "can switch this machine's virtual CPUs to Linux batch scheduling and restore them"
+            }
+            Self::ScheduleIo => "can lower this machine's disk worker priority on Linux and restore it",
             Self::AdjustMemory => {
                 "can start Windows with less RAM, reclaim idle pages down to a 4 GiB floor and request more RAM within the ceiling you select"
             }

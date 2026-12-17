@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import shutil
 import socket
 import stat
 import subprocess
@@ -27,17 +28,19 @@ def desktop_mode(settings):
     return "adaptive" if settings.get("desktop")=="adaptive" else "linux"
 
 
-def viewer_for(machine, mode, desktop, native=False, border=False):
+def viewer_for(machine, mode, desktop, native=False, border=False, video_white=False, screen=False):
     base = os.environ.get("GUESTHOUSE_PROGRAM","")
     if not base or not Path(base).is_absolute() or not os.environ.get("WAYLAND_DISPLAY"):
         return None, "Start the local build from its Wayland launcher."
     env = {k:v for k,v in os.environ.items() if not k.startswith("GUESTHOUSE_PLUGIN")}
     env.pop("GUESTHOUSE_MACHINE",None)
+    env.pop("GUESTHOUSE_PLASMA_TILES",None)
     env.pop("GUESTHOUSE_TASK_BORDER",None)
     env.pop("GUESTHOUSE_APP_CURSOR_FILE",None)
     env.pop("GUESTHOUSE_PLASMA_SWITCHER",None)
+    env.pop("GUESTHOUSE_PLASMA_VIDEO_WHITE",None)
     executable=VIEWER
-    if native:
+    if native or screen:
         executable=Path(base)/"guesthouse-screen"
         if not executable.is_file() or executable.resolve()==VIEWER:
             return None,"The Guesthouse viewer is unavailable. Open Apps to retry."
@@ -49,6 +52,12 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
         desktops = env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
         if "KDE" in desktops or env.get("KDE_FULL_SESSION") == "true":
             env["GUESTHOUSE_PLASMA_SWITCHER"] = "1"
+            if VIEWER.with_name("controls.py").is_file():
+                import importlib.util
+                if importlib.util.find_spec("dbus"):
+                    env["GUESTHOUSE_PLASMA_TILES"] = "1"
+            if video_white is True:
+                env["GUESTHOUSE_PLASMA_VIDEO_WHITE"] = "1"
         env["GUESTHOUSE_APP_PRESENTATION"]=mode
         env["GUESTHOUSE_APP_DESKTOP"]=desktop
         if os.environ.get("GUESTHOUSE_PLUGIN_STATE"):
@@ -64,8 +73,10 @@ def viewer_for(machine, mode, desktop, native=False, border=False):
         if json.loads(result.stdout).get("app-windows") != "on":
             return None,"Enable App Windows for this machine first."
         # The viewer takes the normal machine viewer lock and declines Show Screen.
-        return subprocess.Popen([executable,"--app-windows",machine],stdin=subprocess.DEVNULL,
-                                env=env), ("Starting the Guesthouse viewer." if native else "Starting the optional viewer.")
+        args = [executable, machine] if screen else [executable, "--app-windows", machine]
+        return subprocess.Popen(args,stdin=subprocess.DEVNULL,
+                                env=env), ("Starting Show Screen." if screen else
+                                           "Starting the Guesthouse viewer." if native else "Starting the optional viewer.")
     except (OSError,ValueError,subprocess.SubprocessError):
         return None,"The optional viewer could not start. Keep the usual viewer."
 
@@ -101,6 +112,19 @@ class CaptureLease:
         except BaseException:
             os.close(fd)
             raise
+
+
+def allow_capture(owner, enabled):
+    if not enabled:
+        return False
+    if owner == "screen":
+        return True  # Preserve Show Screen's own policy.
+    if owner != "windows":
+        return False
+    # In integrated mode the SpatialHub viewer owns the game pointer.
+    # Recheck on the host's existing session tick, even after installation.
+    companion = VIEWER.parent.parent.parent / "spatial-game-depth" / "plugin.toml"
+    return not companion.is_file() and shutil.which("spatialhub") is None
 
 
 def screen_owner():
@@ -152,10 +176,16 @@ def serve(link):
     mode=safe_mode(h["settings"])
     desktop=desktop_mode(h["settings"])
     border=h["settings"].get("task_border") is True
-    integration=None
+    video_white=h["settings"].get("hdr_video_white") is True
+    integration=controls=None
+    display="apps"
+    switching=None
     if os.environ.get("GUESTHOUSE_PLUGIN_STATE") and VIEWER.with_name("plasma.py").is_file():
         from plasma import Desktop
         integration=Desktop(machine,h["settings"])
+        if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP","").upper().split(":") or os.environ.get("KDE_FULL_SESSION") == "true":
+            from controls import Controls
+            controls=Controls(machine,h["machine"].get("name"))
     reason="disabled"
     native=False
     say("subscribe",id=1,kinds=EVENTS)
@@ -164,7 +194,9 @@ def serve(link):
     waiting=None
 
     def stop():
-        nonlocal child,ready,signed_in,attempted,waiting,native
+        nonlocal child,ready,signed_in,attempted,waiting,native,display,switching
+        display="apps"
+        switching=None
         native=False
         if child is not None and child.poll() is None:
             child.terminate()
@@ -176,26 +208,79 @@ def serve(link):
         ready=signed_in=attempted=False
         waiting=None
 
+    def control(owner):
+        nonlocal switching
+        if not controls:
+            return
+        live=child is not None and child.poll() is None
+        mode=("native" if native else display) if live else ("external" if owner else "closed")
+        options = dict(integration.options, theme_icons=integration.visibility.themed,
+                       windows_buttons=integration.visibility.windows_buttons)
+        command=controls.tick(signed_in,options,mode,switching is not None,status)
+        if command in ("buttons-on", "buttons-off"):
+            try:
+                integration.visibility.set_buttons(command == "buttons-on")
+                integration.update_bar()
+            except (ValueError, OSError):
+                controls.last = None
+                status("warn", "Could not save the floating bar style.")
+            return
+        if command in ("icons-on", "icons-off"):
+            try:
+                integration.visibility.set_icons(command == "icons-on")
+                integration.folder_icons(owner == "windows")
+            except (ValueError, OSError):
+                controls.last = None
+                status("warn", "Could not save the icon theme preference.")
+            return
+        if command == "choose-defaults":
+            integration.defaults.choose = True
+            return
+        if command and mode!="external":
+            # Terminate only our own local viewer. Never close guest apps or
+            # signal an independently launched viewer, even for the same VM.
+            switching=display if command=="restart" else command
+            if live:
+                child.terminate()
+
     # A normal exit can be the user closing the viewer. Retry only a failed
     # optional viewer, once, with the installed one. Check screen ownership
     # before starting either so sign-in events cannot open a second viewer.
     def follow():
-        nonlocal child,ready,attempted,waiting,native
+        nonlocal child,ready,attempted,waiting,native,display,switching
         if not signed_in:
+            return
+        if switching:
+            if child is not None and child.poll() is None:
+                return
+            child=None
+            ready=attempted=native=False
+            waiting=None
+            display,switching=switching,None
+            if display=="close":
+                status("ok","Viewer closed. Windows is still running.")
+        if display=="close":
             return
         if child is not None:
             code=child.poll()
             if code is None:
                 if not ready:
                     ready=True
-                    if native:
+                    if display=="screen":
+                        status("ok","Show Screen is running.")
+                    elif native:
                         status("warn","Using the Guesthouse viewer. Check the optional viewer for updates.")
                     else:
                         status("ok","Optional viewer is running.")
                 return
             child=None
             ready=False
-            if code!=0 and not native:
+            if display=="screen":
+                display="apps"
+                attempted=False
+                if code!=0:
+                    status("warn","Show Screen ended. Returning to app windows.")
+            elif code!=0 and not native:
                 native=True
                 attempted=False
                 status("warn","Optional viewer unavailable. Trying the installed Guesthouse viewer.")
@@ -212,19 +297,25 @@ def serve(link):
         if not attempted:
             attempted=True
             waiting=None
-            child,why=viewer_for(machine,mode,desktop,native,border)
+            child,why=viewer_for(machine,mode,desktop,native,border,video_white,screen=display=="screen")
+            if child is None and display=="screen":
+                display="apps"
+                attempted=False
             status("ok" if child is not None else "warn",why)
 
     try:
         while True:
             owner = screen_owner() if signed_in else None
             try:
-                capture.update(game_cursor and owner == "screen")
+                capture.update(allow_capture(owner, game_cursor))
             except OSError:
                 game_cursor = False
                 status("warn", "Cannot enable mouse capture. Check the session directory.")
             if integration:
                 integration.tick(signed_in,status, owner == "windows")
+            control(owner)
+            if switching:
+                follow()
             if not select.select([link],[],[],0.20 if waiting or integration and integration.enabled else 0.5)[0]:
                 follow()
                 continue
@@ -237,9 +328,10 @@ def serve(link):
                 mode=safe_mode(msg["settings"])
                 desktop=desktop_mode(msg["settings"])
                 border=msg["settings"].get("task_border") is True
+                video_white=msg["settings"].get("hdr_video_white") is True
                 if integration:
                     integration.changed(msg["settings"])
-                    status("ok","Desktop settings saved. Viewer size options apply at next start.")
+                    status("ok","Desktop settings saved. Viewer size and HDR options apply at next start.")
                 else:
                     status("ok","Window fit saved for the next viewer start.")
             if tag!="event":
@@ -256,6 +348,8 @@ def serve(link):
                 signed_in=True
                 follow()
     finally:
+        if controls:
+            controls.stop()
         capture.update(False)
         try:
             if integration:

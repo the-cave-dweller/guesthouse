@@ -231,6 +231,8 @@ pub struct VmPlan {
     /// NVIDIA's driver on a disc, for a start that brings the guest's copy of it to this PC's version:
     /// see [`crate::guest_driver_store`]. It goes where the tools disc would.
     pub driver_disc: Option<PathBuf>,
+    /// The viewer and concurrent starts need to know about this boot's GPU override.
+    pub temporary_nvidia_card: bool,
     /// Sound goes to the host's default output, or the sink named, if PipeWire can be reached. QEMU
     /// won't start if it can't, and a VM matters more.
     pub sound: Option<Sound>,
@@ -480,6 +482,7 @@ impl VmPlan {
             },
             tools_disc: tools.is_file().then_some(tools),
             driver_disc: None,
+            temporary_nvidia_card: false,
             sound: None,
             jail: None,
             jail_note: String::new(),

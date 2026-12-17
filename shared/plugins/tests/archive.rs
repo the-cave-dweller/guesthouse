@@ -55,6 +55,22 @@ fn ordinary_zip_and_wrapped_zip_install_identically() {
 }
 
 #[test]
+fn zip_preview_checks_and_discloses_the_same_requirements_as_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("plugin.zip");
+    let pack = |rules| {
+        zip(&file, &[("plugin.toml", MANIFEST), ("bin/host", "ok"), ("requirements.toml", rules)]);
+    };
+    pack("[[requirement]]\nkey = 'share'\nwhen = 'absent'");
+    assert!(open(&file).is_err());
+    pack("[[requirement]]\nkey = 'share'");
+    let package = open(&file).unwrap();
+    assert_eq!(package.manifest.requirements.len(), 1);
+    let item = install(package.folder(), &tmp.path().join("installed")).unwrap();
+    assert_eq!(item.manifest, package.manifest);
+}
+
+#[test]
 fn unsafe_or_ambiguous_archives_are_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("plugin.zip");

@@ -73,7 +73,7 @@ impl GuestView {
         let mut parts = vec![Self::page_head(
             "Programs on the GPU",
             status,
-            "Programs with a window, and the adapter each one draws on. Checked only while this window is open.",
+            "3D activity between samples while this window is open. A graphics context alone does not measure GPU usage.",
             vec![refresh],
             p,
         )];

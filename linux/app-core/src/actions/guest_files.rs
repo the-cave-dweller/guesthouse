@@ -14,7 +14,7 @@ use crate::guest_driver_store::offered_version_in;
 use crate::log::write_log;
 use crate::settings::driver_folder;
 use crate::setup::amd_system_files::runtime_file_list;
-use crate::setup::cards::nvidia_card_at;
+use crate::setup::cards::{card_in_use, nvidia_card_at};
 use crate::setup::guest_driver::guest_driver;
 use crate::setup::guest_driver::{INTEL_STORE_FOLDER, NVIDIA_STORE_FOLDER};
 use crate::setup::guest_files::{guest_file_list, setup_card_device};
@@ -207,12 +207,59 @@ pub(super) fn give_display_its_name(task: &Task) -> Result<bool> {
             return Ok(false);
         }
     };
-    let name = display_name(read_state(task.context, &task.machine).shown);
+    let shown = read_state(task.context, &task.machine).shown;
+    let name = display_name(shown);
     let said = task.ask_guest(&format!("$name = '{name}'\n{script}"), DISPLAY_NAME_SECONDS);
     if !all_kept(&said) {
         write_log(task.context, &format!("display name: {}", said.trim()))?;
     }
-    Ok(said.contains(FAILED_MARK))
+    // Only a matching host/guest script pair can restore a label after a snapshot.
+    // Finish the Vulkan repair first. Label errors must never trigger a GPU fallback.
+    const RESTORE_RECORD: &str = "kept: GPU-PV label record";
+    let failed = said.contains(FAILED_MARK);
+    if !failed && script.contains(RESTORE_RECORD) {
+        sync_display_label(task, shown, said.lines().any(|line| line.trim() == RESTORE_RECORD))?;
+    }
+    Ok(failed)
+}
+
+/// The display and the render adapter are separate devices. The former can describe
+/// the host card; the latter keeps the virtual PCI identity its Windows driver needs.
+fn host_display_label(task: &Task) -> Option<String> {
+    let card = match task.machine.windows_card_address() {
+        Some(pci) => nvidia_card_at(task.context, pci),
+        None => card_in_use(task.context),
+    }?;
+    let device = u16::try_from(card.device).ok().filter(|id| *id != 0 && *id != u16::MAX)?;
+    // pci.ids is local data. Only a short, plain model name may become part of an agent command.
+    let plain = card.name.len() <= 100
+        && card.name.chars().all(|c| c.is_ascii_alphanumeric() || " +._-()".contains(c));
+    let model = if plain { &card.name } else { "NVIDIA" };
+    Some(format!("{model} (GPU-PV display, host PCI 10DE:{device:04X})"))
+}
+
+fn sync_display_label(task: &Task, shown: Shown, has_record: bool) -> Result<()> {
+    let Some(enabled) = task.nvidia_controls()?.display_model else {
+        return Ok(());
+    };
+    let label = if enabled && shown == Shown::Maker {
+        let Some(label) = host_display_label(task) else {
+            write_log(task.context, "GPU-PV label: the selected host GPU could not be identified")?;
+            return Ok(());
+        };
+        label
+    } else if has_record {
+        // An empty label restores the original property, even if the plugin is gone.
+        String::new()
+    } else {
+        return Ok(());
+    };
+    let script = include_str!("display_label.ps1");
+    let said = task.ask_guest(&format!("$label = {}\n{script}", quoted(&label)), DISPLAY_NAME_SECONDS);
+    if !all_kept(&said) {
+        write_log(task.context, &format!("GPU-PV label: {}", said.trim()))?;
+    }
+    Ok(())
 }
 
 /// Whether the script said something, and every line of it is about something left as it was.
@@ -223,6 +270,41 @@ fn all_kept(said: &str) -> bool {
 
 /// Windows is up by now, so anything that goes wrong here is said and doesn't stop the machine.
 pub(super) fn place_driver_files(task: &mut Task) -> Result<()> {
+    place_driver_list(task, placing_wrapper(task))
+}
+
+/// Handle the 64-bit library separately so the general file pass cannot replace
+/// it before the driver store has been checked. A restored snapshot can have
+/// an older store. Only the current Windows package is a valid source.
+pub(super) fn place_native_driver_files(task: &mut Task) -> Result<()> {
+    place_driver_list(task, true)?;
+    task.step("Checking NVIDIA's original NVAPI");
+    let Some(hash) = native_nvapi_hash(task) else {
+        task.error = "Native NVAPI could not be verified. Check the Windows driver package.".into();
+        return Ok(());
+    };
+    restore_nvidias_nvapi(task, Some(&hash))
+}
+
+fn native_nvapi_hash(task: &Task) -> Option<String> {
+    // Driver archives can spell the same Windows filename in different cases.
+    let folder = driver_folder(task.context);
+    let mut matches = fs::read_dir(folder).ok()?.flatten().filter(|entry| {
+        entry.file_name().eq_ignore_ascii_case(NVAPI_WRAPPER)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+    });
+    let source = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let bytes = fs::read(source.path()).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(Sha256::digest(bytes).iter().map(|byte| format!("{byte:02X}")).collect())
+}
+
+fn place_driver_list(task: &mut Task, separate_nvapi: bool) -> Result<()> {
     let list = match guest_file_list(task.context) {
         Ok(list) => list,
         Err(failure) => {
@@ -230,15 +312,17 @@ pub(super) fn place_driver_files(task: &mut Task) -> Result<()> {
             return Ok(());
         }
     };
-    place_listed_files(task, &list_for_nvapi(task, list), None)
+    place_listed_files(task, &list_for_nvapi(separate_nvapi, list), None)
 }
 
 /// With the wrapper to put there, NVIDIA's copy would only replace it. Without it, or with it turned
 /// off, NVIDIA's goes in as before, so the guest has NVAPI either way.
-fn list_for_nvapi(task: &Task, list: String) -> String {
-    let wrapped =
-        task.machine.nvapi_wrapper() && task.context.paths.guest_files().join(NVAPI_WRAPPER).is_file();
-    if wrapped { without_nvapi(&list) } else { list }
+fn placing_wrapper(task: &Task) -> bool {
+    task.machine.nvapi_wrapper() && task.context.paths.guest_files().join(NVAPI_WRAPPER).is_file()
+}
+
+fn list_for_nvapi(separate: bool, list: String) -> String {
+    if separate { without_nvapi(&list) } else { list }
 }
 
 /// A Windows on a drive of this PC has NVIDIA's own driver installed, whose files in System32 and
@@ -246,7 +330,7 @@ fn list_for_nvapi(task: &Task, list: String) -> String {
 /// with the VM's driver, so the start says when they aren't that driver's.
 pub(super) fn compare_driver_files(task: &mut Task) -> Result<()> {
     let list = match guest_file_list(task.context) {
-        Ok(list) => list_for_nvapi(task, list),
+        Ok(list) => list_for_nvapi(placing_wrapper(task), list),
         Err(failure) => {
             write_log(task.context, &format!("driver files: {}", failure.0))?;
             return Ok(());
@@ -314,46 +398,74 @@ fn nvapi_check_script(hash: &str, staged: &str) -> String {
     )
 }
 
-/// Moves whatever is there aside first, as a program that has it loaded keeps Windows from writing
-/// over it but not from renaming it. Copies moved aside earlier go once nothing has them loaded.
-fn nvapi_place_script(staged: &str) -> String {
-    format!(
-        "$t = Join-Path $env:windir '{NVAPI_FOLDER}\\{NVAPI_WRAPPER}'; \
-         try {{ Get-ChildItem -LiteralPath (Split-Path $t) -Filter '{NVAPI_WRAPPER}.*.old' -ErrorAction SilentlyContinue | \
-         Remove-Item -Force -ErrorAction SilentlyContinue; \
-         if (Test-Path -LiteralPath $t) {{ Move-Item -LiteralPath $t -Destination \"$t.$([DateTime]::UtcNow.Ticks).old\" -Force -ErrorAction Stop }}; \
-         Copy-Item -LiteralPath {} -Destination $t -Force -ErrorAction Stop; '{NVAPI_PLACED}' }} \
-         catch {{ \"{FAILED_MARK} nvapi: $($_.Exception.Message)\" }}",
-        quoted(staged)
-    )
+/// Re-check the staged wrapper at placement time. The earlier probe and this
+/// command are separate agent requests, and an update can happen between them.
+fn nvapi_place_script(staged: &str, hash: &str) -> String {
+    nvapi_swap_script(staged, Some(hash), NVAPI_PLACED)
 }
 
-/// Puts NVIDIA's NVAPI back in System32 when what is there isn't it, as the wrapper is when the
-/// user has just turned it off. Moved aside first, as in the place script.
-fn nvapi_restore_script() -> String {
+fn nvapi_restore_script(expected: Option<&str>) -> String {
+    let store = format!(r"{HOST_DRIVER_STORE}\{NVIDIA_STORE_FOLDER}\{NVAPI_WRAPPER}");
+    nvapi_swap_script(&store, expected, NVAPI_RESTORED)
+}
+
+/// Windows lets a loaded DLL be renamed even when it cannot be overwritten.
+/// Preserve the current DLL until the source checks out, and restore it on a
+/// failed copy or mismatched destination in either direction.
+fn nvapi_swap_script(source: &str, expected: Option<&str>, success: &str) -> String {
+    let source = quoted(source);
+    let expected = expected.unwrap_or_default();
     format!(
-        "$t = Join-Path $env:windir '{NVAPI_FOLDER}\\{NVAPI_WRAPPER}'; \
-         $s = '{HOST_DRIVER_STORE}\\{NVIDIA_STORE_FOLDER}\\{NVAPI_WRAPPER}'; \
-         if (-not (Test-Path -LiteralPath $s)) {{ '{NVAPI_NO_SOURCE}' }} \
-         elseif ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t).Hash -eq (Get-FileHash -LiteralPath $s).Hash) {{ '{NVAPI_KEPT}' }} \
-         else {{ try {{ Get-ChildItem -LiteralPath (Split-Path $t) -Filter '{NVAPI_WRAPPER}.*.old' -ErrorAction SilentlyContinue | \
-         Remove-Item -Force -ErrorAction SilentlyContinue; \
-         if (Test-Path -LiteralPath $t) {{ Move-Item -LiteralPath $t -Destination \"$t.$([DateTime]::UtcNow.Ticks).old\" -Force -ErrorAction Stop }}; \
-         Copy-Item -LiteralPath $s -Destination $t -Force -ErrorAction Stop; '{NVAPI_RESTORED}' }} \
-         catch {{ \"{FAILED_MARK} nvapi: $($_.Exception.Message)\" }} }}"
+        r#"$t = Join-Path $env:windir '{NVAPI_FOLDER}\{NVAPI_WRAPPER}'
+$s = {source}
+$expected = '{expected}'
+try {{
+    if (-not (Test-Path -LiteralPath $s -PathType Leaf)) {{ '{NVAPI_NO_SOURCE}'; return }}
+    $hash = (Get-FileHash -LiteralPath $s -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($expected -and $hash -ne $expected) {{ throw 'NVAPI source differs from the selected package' }}
+    if ((Test-Path -LiteralPath $t) -and (Get-FileHash -LiteralPath $t -Algorithm SHA256 -ErrorAction Stop).Hash -eq $hash) {{
+        '{NVAPI_KEPT}'
+        return
+    }}
+    Get-ChildItem -LiteralPath (Split-Path $t) -Filter '{NVAPI_WRAPPER}.*.old' -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $aside = $null
+    if (Test-Path -LiteralPath $t) {{
+        $aside = "$t.$([DateTime]::UtcNow.Ticks).old"
+        Move-Item -LiteralPath $t -Destination $aside -Force -ErrorAction Stop
+    }}
+    try {{
+        Copy-Item -LiteralPath $s -Destination $t -Force -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $t -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hash) {{
+            throw 'Copied NVAPI differs from the source'
+        }}
+    }} catch {{
+        if ($aside) {{ Move-Item -LiteralPath $aside -Destination $t -Force -ErrorAction Stop }}
+        else {{ Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue }}
+        throw
+    }}
+    '{success}'
+}} catch {{ "{FAILED_MARK} nvapi: $($_.Exception.Message)" }}"#
     )
 }
 
 /// With the wrapper turned off, NVIDIA's NVAPI goes back where the wrapper was.
-fn restore_nvidias_nvapi(task: &mut Task) -> Result<()> {
-    let said = task.ask_guest(&nvapi_restore_script(), NVAPI_SECONDS);
-    if said.contains(NVAPI_KEPT) {
+fn restore_nvidias_nvapi(task: &mut Task, expected: Option<&str>) -> Result<()> {
+    let said = task.ask_guest(&nvapi_restore_script(expected), NVAPI_SECONDS);
+    if said.trim() == NVAPI_KEPT {
         return Ok(());
     }
     write_log(task.context, &format!("nvapi wrapper off: {}", said.trim()))?;
-    if !said.contains(NVAPI_RESTORED) && !said.contains(NVAPI_NO_SOURCE) {
-        task.error =
-            "NVIDIA's NVAPI did not go back in System32, so the NVAPI wrapper may still be there.".to_owned();
+    if said.trim() != NVAPI_RESTORED {
+        if expected.is_some() {
+            task.error =
+                "Native NVAPI could not be verified in Windows. Check the driver store and the start log."
+                    .into();
+        } else if said.trim() != NVAPI_NO_SOURCE {
+            task.error =
+                "NVIDIA's NVAPI did not go back in System32, so the NVAPI wrapper may still be there."
+                    .to_owned();
+        }
     }
     Ok(())
 }
@@ -362,13 +474,17 @@ fn restore_nvidias_nvapi(task: &mut Task) -> Result<()> {
 /// turned it off, when NVIDIA's goes back instead.
 pub(super) fn place_nvapi_wrapper(task: &mut Task) -> Result<()> {
     if !task.machine.nvapi_wrapper() {
-        return restore_nvidias_nvapi(task);
+        return restore_nvidias_nvapi(task, None);
     }
     let local = task.context.paths.guest_files().join(NVAPI_WRAPPER);
     let Ok(bytes) = fs::read(&local) else {
         write_log(task.context, "nvapi wrapper: this program folder has none, so NVIDIA's stays")?;
         return Ok(());
     };
+    if bytes.is_empty() {
+        task.error = "The local NVAPI wrapper is empty. The current Windows copy was left in place.".into();
+        return Ok(());
+    }
     let hash: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02X}")).collect();
     let staged = in_program(NVAPI_WRAPPER);
     let said = task.ask_guest(&nvapi_check_script(&hash, &staged), NVAPI_SECONDS);
@@ -390,9 +506,9 @@ pub(super) fn place_nvapi_wrapper(task: &mut Task) -> Result<()> {
         task.error = "The NVAPI wrapper did not reach Windows, so DLSS may not find the card.".to_owned();
         return Ok(());
     }
-    let said = task.ask_guest(&nvapi_place_script(&staged), NVAPI_SECONDS);
+    let said = task.ask_guest(&nvapi_place_script(&staged, &hash), NVAPI_SECONDS);
     write_log(task.context, &format!("nvapi wrapper: {}", said.trim()))?;
-    if !said.contains(NVAPI_PLACED) {
+    if !matches!(said.lines().next_back().map(str::trim), Some(NVAPI_PLACED | NVAPI_KEPT)) {
         task.error = "The NVAPI wrapper did not reach System32, so DLSS may not find the card.".to_owned();
     }
     Ok(())
@@ -526,7 +642,7 @@ mod tests {
 
     #[test]
     fn the_restore_script_takes_nvidias_from_the_driver_store_and_moves_the_wrapper_aside() {
-        let script = nvapi_restore_script();
+        let script = nvapi_restore_script(None);
         let (moved, copied) = (script.find("Move-Item").unwrap(), script.find("Copy-Item").unwrap());
         assert!(moved < copied);
         assert!(
@@ -537,12 +653,17 @@ mod tests {
     }
 
     #[test]
-    fn the_place_script_moves_the_old_copy_aside_before_copying() {
-        let script = nvapi_place_script(r"C:\Program Files\Guesthouse\nvapi64.dll");
+    fn a_failed_return_to_the_wrapper_keeps_the_previous_native_copy() {
+        let script = nvapi_place_script(r"C:\Program Files\Guesthouse\nvapi64.dll", "EXPECTED");
+        assert!(script.contains("$expected = 'EXPECTED'"));
+        assert!(script.find("$hash -ne $expected").unwrap() < script.find("Move-Item").unwrap());
+        assert!(script.contains("Move-Item -LiteralPath $aside -Destination $t"));
+        assert!(script.find("Copied NVAPI differs").unwrap() < script.find("nvapi placed").unwrap());
         let (moved, copied) = (script.find("Move-Item").unwrap(), script.find("Copy-Item").unwrap());
         assert!(moved < copied);
         assert!(script.contains(r"'System32\nvapi64.dll'"));
-        assert!(script.contains(r"-LiteralPath 'C:\Program Files\Guesthouse\nvapi64.dll'"));
+        assert!(script.contains(r"$s = 'C:\Program Files\Guesthouse\nvapi64.dll'"));
+        assert!(script.contains("Copy-Item -LiteralPath $s -Destination $t"));
     }
 
     #[test]

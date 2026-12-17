@@ -89,7 +89,8 @@ fn setup_card(context: &Context) -> Option<String> {
 /// The card a machine's GPU is on, if it has one.
 pub fn card_of(context: &Context, machine: &Machine) -> Option<OnCard> {
     if let Some(maker) = machine.windows_maker().filter(|_| machine.has_gpu()) {
-        let pci = machine.windows_card_address().map(normal_address);
+        let pci = crate::plugins::running_nvidia_card(context, machine)
+            .or_else(|| machine.windows_card_address().map(normal_address));
         let pci = pci.or_else(|| (maker == GpuMaker::Nvidia).then(|| setup_card(context)).flatten());
         return Some(OnCard { maker, pci });
     }

@@ -19,14 +19,18 @@
 
 mod apps;
 mod com;
+mod coverage;
 mod cure;
 mod display;
+mod elements;
 mod form;
 mod json;
 mod link;
 mod native;
+mod notices;
 mod picture;
 mod place;
+mod planes;
 mod popups;
 mod scan;
 pub(super) mod serial;

@@ -158,6 +158,11 @@ pub struct SharingVm {
     pub quarantine: bool,
     pub has_folder: bool,
     pub read_only: bool,
+    /// A plugin may require this folder without requiring write access.
+    #[cfg(target_os = "linux")]
+    pub folder_lock: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub read_only_lock: Option<String>,
     pub can_edit: bool,
     pub virtiofs: Option<VirtioFsVm>,
 }

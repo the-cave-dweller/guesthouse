@@ -26,9 +26,14 @@ pub mod link;
 mod manifest;
 mod parts;
 mod record;
+mod requirements;
+pub use requirements::{HostRequirement, Requirement};
 mod setting;
 mod shape;
 mod shelf;
+mod target;
+
+pub use target::GuestSystem;
 
 pub use capability::Capability;
 pub use consent::{and_list, sentences};
@@ -38,7 +43,9 @@ pub use guest::{
     ARG_LONGEST, ARGS_MOST, Account, FILES_MOST, GUEST_FOLDER, GUEST_KEY_FILE, GUEST_STATE_FOLDER, Guest,
     PAYLOAD_FOLDER, RUN_ONCE_MOST, RunOnce, Windows, guest_name, payload_file,
 };
-pub use manifest::{API_VERSION, EXTERNAL, MANIFEST_FILE, Manifest, Run};
+pub use manifest::{
+    API_VERSION, EXTERNAL, MANIFEST_FILE, Manifest, NVIDIA_ADAPTER, NVIDIA_GPU_PV_VERSION, Run, SAVED_ADAPTER,
+};
 pub use parts::{
     GUESTHOUSE_GUEST_PORTS, GuestPort, PORT_NAME_LONGEST, PORTS_MOST, PortKind, SERIAL_PORT_PREFIX,
     USB_MATCHES_MOST, UsbMatch,

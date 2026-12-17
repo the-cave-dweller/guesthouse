@@ -193,3 +193,36 @@ fn a_status_is_cut_to_its_longest() {
     };
     assert_eq!((level, text.chars().count()), (Level::Error, STATUS_LONGEST));
 }
+
+#[test]
+fn scheduling_is_optional_and_strictly_boolean() {
+    for request in [Request::ScheduleVcpus { background: true }, Request::ScheduleIo { background: false }] {
+        assert_eq!(request.kind(), request.capability().word());
+        assert_eq!(parse_plugin_packet(&request.packet(5)), Ok(PluginMessage::Request { id: 5, request }));
+    }
+    assert!(parse_plugin_packet(br#"{"t":"schedule-io","id":1,"background":2}"#).is_err());
+    assert!(parse_plugin_packet(br#"{"t":"schedule-vcpus","id":1}"#).is_err());
+}
+
+#[test]
+fn media_messages_are_typed_and_cannot_name_a_usb_bus_or_path() {
+    for kind in [MediaKind::Mic, MediaKind::Camera] {
+        for request in [
+            Request::MediaOpen { kind, name: "Cámara portátil".into(), serial: "ABC123".into() },
+            Request::MediaClose { kind },
+        ] {
+            assert_eq!(request.capability().word(), "virtual-media");
+            assert_eq!(
+                parse_plugin_packet(&request.packet(3)).unwrap(),
+                PluginMessage::Request { id: 3, request }
+            );
+        }
+    }
+    for bad in [
+        r#"{"id":1,"t":"media-close","kind":"usb-host"}"#,
+        r#"{"id":1,"t":"media-open","kind":"camera","serial":"../file","name":"x"}"#,
+        r#"{"id":1,"t":"media-open","kind":"mic","serial":"abc","name":"x\ny"}"#,
+    ] {
+        assert!(parse_plugin_packet(bad.as_bytes()).is_err());
+    }
+}

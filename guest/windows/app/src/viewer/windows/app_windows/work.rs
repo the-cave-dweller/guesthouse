@@ -51,9 +51,14 @@ impl Helper {
             self.scan(now);
         }
         let mut next = self.fast_pass(now);
+        if self.scan_due {
+            self.scan_due = false;
+            self.scan(now);
+        }
         self.settle(now);
         self.place_all();
         self.update_hidden();
+        self.rebind_pictures(now);
         self.apply_thumbs();
         self.measure_insets(now);
         for h in self.cells.keys() {
@@ -87,6 +92,12 @@ impl Helper {
             if c.away_w > 0 {
                 next = next.min((c.away_until - now).clamp(10, super::display::PUT_BACK_STEP_MS));
             }
+            if let Some(wait) = c.workspace.as_ref().and_then(|w| w.poll_delay(now)) {
+                next = next.min(wait);
+            }
+            if c.rebind_at > now {
+                next = next.min(c.rebind_at - now);
+            }
             if c.park_after > now {
                 next = next.min(c.park_after - now);
             }
@@ -101,7 +112,14 @@ impl Helper {
                 next = next.min((c.pre_until - now).max(10));
             }
             // never a timer of 1 ms for a popup that has no place
-            if !c.in_done && c.active && c.popup && c.placed && c.thumb != 0 {
+            if !c.in_done
+                && c.active
+                && c.popup
+                && c.placed
+                && c.thumb != 0
+                && !(c.independent_popup && c.hidden)
+                && !c.player_placeholder()
+            {
                 next = next.min((c.in_at - now).max(10));
             }
         }
@@ -120,6 +138,9 @@ impl Helper {
                 continue;
             }
             c.fg = c.src == fg;
+            if c.fg && !c.popup {
+                c.last_active_at = Some(now);
+            }
             // owed its size: looked at each pass, until the wait is over
             if c.away_w > 0 {
                 if now >= c.away_until {
@@ -154,6 +175,12 @@ impl Helper {
 
     // The nearest owner of a window that is an app window here: the host keeps a dialog over its program's window.
     pub fn owner_cell_of(&self, c: &Cell) -> Hwnd {
+        if c.owner == 0
+            && let Some((origin, stamp)) = c.dialog_origin
+            && self.cells.get(origin).is_some_and(|w| w.active && !w.popup && w.stamp == stamp)
+        {
+            return origin;
+        }
         let mut o = c.owner;
         let mut depth = 0;
         while o != 0 && depth < 8 {

@@ -100,6 +100,7 @@ pub(super) enum PluginsChange<'a> {
     Enable { machine: &'a str, plugin: &'a str, yes: Option<&'a str> },
     Disable { machine: &'a str, plugin: &'a str },
     Set { machine: &'a str, plugin: &'a str, key: &'a str, value: &'a str },
+    Reset { machine: &'a str, plugin: &'a str, yes: bool },
     Remove { plugin: &'a str, yes: bool },
     Logs { machine: &'a str, plugin: &'a str },
 }
@@ -608,12 +609,13 @@ fn parse_plugins(rest: &[String]) -> std::result::Result<Command<'_>, Problem> {
         ["set", machine, plugin, key, value] if !json && !yes => {
             PluginsChange::Set { machine, plugin, key, value }
         }
+        ["reset", machine, plugin] if !json => PluginsChange::Reset { machine, plugin, yes },
         ["remove", plugin] if !json => PluginsChange::Remove { plugin, yes },
         ["logs", machine, plugin] if !json && !yes => PluginsChange::Logs { machine, plugin },
         _ => {
             return Err(mistake(
                 "plugins needs list [MACHINE] [--json], install FOLDER, enable MACHINE PLUGIN [--yes --sha256 HASH], disable \
-                 MACHINE PLUGIN, set MACHINE PLUGIN KEY VALUE, remove PLUGIN [--yes], or logs MACHINE PLUGIN.",
+                 MACHINE PLUGIN, set MACHINE PLUGIN KEY VALUE, reset MACHINE PLUGIN [--yes], remove PLUGIN [--yes], or logs MACHINE PLUGIN.",
             ));
         }
     };

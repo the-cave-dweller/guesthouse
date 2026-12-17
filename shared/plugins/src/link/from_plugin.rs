@@ -20,6 +20,14 @@ pub enum Level {
     Error,
 }
 
+/// Only these source-only devices can be connected through the media capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Mic,
+    Camera,
+}
+
 /// What a plugin asks Guesthouse to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -41,8 +49,23 @@ pub enum Request {
     },
     /// The guest memory reported by the host, in MiB.
     MemoryStatus,
+    /// The host selects the threads and policy. False releases this connection's change.
+    ScheduleVcpus {
+        background: bool,
+    },
+    ScheduleIo {
+        background: bool,
+    },
     MemoryTarget {
         mib: u32,
+    },
+    MediaOpen {
+        kind: MediaKind,
+        name: String,
+        serial: String,
+    },
+    MediaClose {
+        kind: MediaKind,
     },
     UsbList,
     UsbAttach {
@@ -67,7 +90,11 @@ impl Request {
             Self::GuestPort { .. } => "guest-port",
             Self::MoveVcpus { .. } => "move-vcpus",
             Self::MemoryStatus => "memory-status",
+            Self::ScheduleVcpus { .. } => "schedule-vcpus",
+            Self::ScheduleIo { .. } => "schedule-io",
             Self::MemoryTarget { .. } => "memory-target",
+            Self::MediaOpen { .. } => "media-open",
+            Self::MediaClose { .. } => "media-close",
             Self::UsbList => "usb-list",
             Self::UsbAttach { .. } => "usb-attach",
             Self::UsbDetach { .. } => "usb-detach",
@@ -82,7 +109,10 @@ impl Request {
             Self::WatchScreen => Capability::WatchScreen,
             Self::GuestPort { .. } => Capability::GuestPort,
             Self::MoveVcpus { .. } => Capability::MoveVcpus,
+            Self::ScheduleVcpus { .. } => Capability::ScheduleVcpus,
+            Self::ScheduleIo { .. } => Capability::ScheduleIo,
             Self::MemoryStatus | Self::MemoryTarget { .. } => Capability::AdjustMemory,
+            Self::MediaOpen { .. } | Self::MediaClose { .. } => Capability::VirtualMedia,
             Self::UsbList | Self::UsbAttach { .. } | Self::UsbDetach { .. } => Capability::UsbDevices,
             Self::ShowScreen { .. } => Capability::ShowScreen,
         }
@@ -93,9 +123,16 @@ impl Request {
         let value = match self {
             Self::Subscribe { kinds } => json!({"t": t, "id": id, "kinds": kinds}),
             Self::MemoryTarget { mib } => json!({"t": t, "id": id, "mib": mib}),
+            Self::ScheduleVcpus { background } | Self::ScheduleIo { background } => {
+                json!({"t": t, "id": id, "background": background})
+            }
             Self::WatchScreen | Self::UsbList | Self::MemoryStatus => json!({"t": t, "id": id}),
             Self::GuestPort { name } => json!({"t": t, "id": id, "name": name}),
             Self::MoveVcpus { to } => json!({"t": t, "id": id, "to": to}),
+            Self::MediaOpen { kind, name, serial } => {
+                json!({"t":t,"id":id,"kind":kind,"name":name,"serial":serial})
+            }
+            Self::MediaClose { kind } => json!({"t":t,"id":id,"kind":kind}),
             Self::UsbAttach { device } | Self::UsbDetach { device } => {
                 json!({"t": t, "id": id, "device": device})
             }
@@ -163,8 +200,25 @@ struct RawTo {
 }
 
 #[derive(Deserialize)]
+struct RawScheduling {
+    background: bool,
+}
+
+#[derive(Deserialize)]
 struct RawMemory {
     mib: u32,
+}
+
+#[derive(Deserialize)]
+struct RawMedia {
+    kind: MediaKind,
+    name: String,
+    serial: String,
+}
+
+#[derive(Deserialize)]
+struct RawMediaClose {
+    kind: MediaKind,
 }
 
 #[derive(Deserialize)]
@@ -221,7 +275,25 @@ pub fn parse_plugin_packet(packet: &[u8]) -> Result<PluginMessage, LinkProblem> 
         "guest-port" => Request::GuestPort { name: word(k, "name", read::<RawName>(k, value)?.name)? },
         "move-vcpus" => Request::MoveVcpus { to: cpus(k, read::<RawTo>(k, value)?.to)? },
         "memory-status" => Request::MemoryStatus,
+        "schedule-vcpus" => {
+            Request::ScheduleVcpus { background: read::<RawScheduling>(k, value)?.background }
+        }
+        "schedule-io" => Request::ScheduleIo { background: read::<RawScheduling>(k, value)?.background },
         "memory-target" => Request::MemoryTarget { mib: read::<RawMemory>(k, value)?.mib },
+        "media-open" => {
+            let RawMedia { kind, name, serial } = read(k, value)?;
+            if !(1..=48).contains(&serial.len()) || !serial.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(malformed(k, "serial is 1 to 48 ASCII letters or digits"));
+            }
+            if name.trim().is_empty()
+                || name.chars().count() > 63
+                || name.chars().any(guesthouse_basics::text::is_hidden)
+            {
+                return Err(malformed(k, "name is 1 to 63 characters of plain text"));
+            }
+            Request::MediaOpen { kind, name, serial }
+        }
+        "media-close" => Request::MediaClose { kind: read::<RawMediaClose>(k, value)?.kind },
         "usb-list" => Request::UsbList,
         "usb-attach" => {
             Request::UsbAttach { device: word(k, "device", read::<RawDevice>(k, value)?.device)? }

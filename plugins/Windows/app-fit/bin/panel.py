@@ -127,3 +127,22 @@ class Panel:
         self.active = False
         self.after = 0
         self.seen.clear()
+
+
+def pin(env, desktop):
+    """Append to a live task manager, preserving edits and existing pins."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.desktop", desktop):
+        return False
+    entry = "applications:" + desktop
+    for _ in range(2):
+        live = current(env)
+        if not live:
+            return False
+        if any(entry in pins for pins in live.values()):
+            return True
+        key = next(iter(live))
+        before = live[key]
+        edit = {key: {"before": ",".join(before), "after": ",".join([*before, entry])}}
+        if entry in current(env, edit).get(key, []):
+            return True
+    return False

@@ -112,6 +112,8 @@ guesthouse-install-steps-core.workspace = true
 guesthouse-sensors.workspace = true
 # Local time for the log and for snapshot dates. The standard library has no time zones.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Linux per-thread scheduling for opted-in plugins and ptrace in the QEMU jail test.
+libc = "0.2"
 # Reading C headers for the tables a guest's modules are built with.
 regex = "1"
 # Match a requested Windows Server image to its own WIM metadata.
@@ -121,16 +123,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Telling whether a guest already has this program's copy of a file, without sending it.
 sha2 = "0.11"
-# Safe calls for statvfs, flock, kill, access, getxattr, poll and a send that never waits, which keeps `unsafe` out of this crate.
+# Safe calls for statvfs, flock, kill, access, getxattr, poll and a send that never waits.
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process"] }
 # The helper's mDNS responder, which announces a shared machine as remoteman's viewers look for it.
 mdns-sd = { version = "0.22", default-features = false }
 # Reads Intel's driver installer, which keeps its files in a RAR5 archive inside an exe.
 rar-rs = "0.17"
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# ptrace, for a test that QEMU's jail refuses it.
-libc = "0.2"
 
 # A program under guesthouse-jail, which can't leave the jail, so each case is a process of its own.
 [[test]]

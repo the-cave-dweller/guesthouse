@@ -4,8 +4,8 @@ use super::devices::{
     AppsVm, CardVm, DevicesAction, DevicesArea, DevicesRow, FieldVm, IconPickerVm, ProgramVm, StepperVm,
 };
 use super::display_view::rows::{
-    Explain, RowText, buttons, card_line, choice_row, first_row, note_row, question, row, switch_row,
-    titled_card,
+    Explain, RowText, buttons, card_line, choice_row, first_row, note_row, note_with_controls, question, row,
+    switch_row, titled_card,
 };
 use super::placement::CardId;
 use super::{Cards, PageCx, SharedEmit};
@@ -212,6 +212,24 @@ fn devices_row(each: &DevicesRow, cx: &PageCx, explain: &Explain) -> Div {
     match each {
         DevicesRow::Switch(vm) => switch_row(cx, vm, explain, |key| act(DevicesAction::Toggle(key))),
         DevicesRow::Note(vm) => note_row(cx, vm, explain, act),
+        DevicesRow::Plugin(vm) => {
+            let header = &vm.header;
+            let switch = toggle_switch(
+                SharedString::from(format!("{}-switch", header.id)),
+                vm.on,
+                vm.can_edit,
+                cx.p,
+                cx.on(act(vm.action.clone())),
+            )
+            .flex_shrink_0()
+            .role(gpui::Role::Switch)
+            .aria_label(header.title.clone())
+            .aria_description(header.subtitle.clone())
+            .aria_toggled(vm.on.into())
+            .when(vm.can_edit, |s| s.focusable().focus_visible(|s| s.border_1().border_color(cx.p.text)));
+            let controls = buttons(cx, &header.id, &header.buttons, act).child(switch);
+            note_with_controls(cx, header, explain, Some(controls.into_any_element()))
+        }
         DevicesRow::Stepper(vm) => stepper_row(vm, cx, explain),
         DevicesRow::Choice(vm) => choice_row(cx, vm, explain, |key, n| act(DevicesAction::Choose(key, n))),
         DevicesRow::Question(vm) => {

@@ -3,7 +3,9 @@
 //! this crate. A change here that would leave the example behind fails until the example follows.
 
 use guesthouse_plugins_core::link::{EventKind, LINK_VERSION, MOST_PACKET_BYTES};
-use guesthouse_plugins_core::{Capability, Manifest, PortKind, Run, guest_name, read_plugin, sentences};
+use guesthouse_plugins_core::{
+    Capability, GuestSystem, Manifest, PortKind, Run, guest_name, read_plugin, sentences,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -61,4 +63,26 @@ fn the_examples_programs_speak_as_guesthouse_does() {
     assert!(echo.contains(&format!("r\"\\\\.\\Global\\{port}\"")), "echo.rs doesn't open {port}");
     let service = read("echo-service/src/service.rs");
     assert!(service.contains(&format!("\"{}\"", guest_name(&manifest.id))));
+}
+
+// Parse the sources rather than requiring a particular architecture's
+// packaged binaries. Every catalog entry must still load after a host update.
+#[test]
+fn the_catalog_keeps_its_version_one_contract() {
+    let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/Windows");
+    let mut checked = 0;
+    for entry in fs::read_dir(catalog).unwrap() {
+        let dir = entry.unwrap().path();
+        let path = dir.join("plugin.toml");
+        if !path.is_file() {
+            continue;
+        }
+        let manifest = Manifest::parse(&fs::read_to_string(&path).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(dir.file_name().unwrap().to_str(), Some(manifest.id.as_str()));
+        assert_eq!(manifest.api, 1, "{}", manifest.id);
+        assert_eq!(manifest.guest_system(), GuestSystem::Windows, "{}", manifest.id);
+        checked += 1;
+    }
+    assert!(checked > 0);
 }

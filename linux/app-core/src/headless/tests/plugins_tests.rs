@@ -216,3 +216,158 @@ fn memory_plan_uses_the_hardware_limit_only_for_an_agreed_plugin() {
     said(&context, "plugins disable win watcher").1.unwrap();
     assert!(plan().is_null());
 }
+
+#[test]
+fn nvidia_support_is_discoverable_before_a_plugin_is_installed() {
+    let scratch = Scratch::new();
+    let mut context = scratch_context(&scratch);
+    context.pci_devices = scratch.path("pci");
+    make(&context, "win", "Win", Kind::Windows);
+    let (text, result) = said(&context, "plugins list win --json");
+    result.unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["host_controls"]["nvidia_gpu_pv"], 2);
+    assert_eq!(report["host_controls"]["virtual_media"], 1);
+    assert_eq!(report["nvidia_adapters"], serde_json::json!([]));
+}
+
+#[test]
+fn plugins_follow_the_system_and_never_reuse_a_foreign_approval() {
+    use crate::plugins;
+    let scratch = Scratch::new();
+    let (context, win) = with_plugin(&scratch);
+    let linux = make(&context, "linux", "Windows", Kind::Linux);
+    for id in ["app-fit", "watcher", "linux-tool"] {
+        let mut contents = WATCHER.replace("watcher", id);
+        if id == "linux-tool" {
+            contents.insert_str(0, "target = \"linux\"\n");
+        }
+        let file = scratch.write(&format!("download/{id}/plugin.toml"), contents);
+        plugins::install(&context, file.parent().unwrap()).unwrap();
+    }
+    let list = |suffix: &str| {
+        let (out, result) = said(&context, &format!("plugins list {suffix} --json"));
+        result.unwrap();
+        let data: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let mut pairs: Vec<_> = data["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{}-{}", p["id"].as_str().unwrap(), p["target"].as_str().unwrap()))
+            .collect();
+        pairs.sort();
+        pairs
+    };
+    assert_eq!(list(""), ["app-fit-windows", "linux-tool-linux", "watcher-any"]);
+    assert_eq!(list("win"), ["app-fit-windows", "watcher-any"]);
+    assert_eq!(list("linux"), ["linux-tool-linux", "watcher-any"]);
+    assert!(said(&context, "plugins enable linux app-fit").1.is_err());
+    assert!(said(&context, "plugins enable win linux-tool").1.is_err());
+    let shelf = plugins::listing(&context);
+    let entry = shelf.find("app-fit").unwrap();
+    let sha = guesthouse_plugins_core::folder_sha256(&entry.folder).unwrap();
+    let mut record = MachinePlugins::default();
+    record.agree(&entry.manifest, &sha);
+    record.write(&win.folder(&context)).unwrap();
+    record.write(&linux.folder(&context)).unwrap();
+    assert_eq!(plugins::runnable(&context, &win).len(), 1);
+    assert!(plugins::runnable(&context, &linux).is_empty());
+}
+
+#[test]
+fn requirements_follow_consent_and_effective_settings_across_cli_and_direct_saves() {
+    let scratch = Scratch::new();
+    let (context, machine) = with_plugin(&scratch);
+    let rows = r#"
+[[setting]]
+key = "links"
+kind = "toggle"
+label = "Open links"
+default = false
+[[setting]]
+key = "files"
+kind = "toggle"
+label = "Read files"
+scope = "app"
+default = true
+"#;
+    scratch.write("download/watcher/plugin.toml", format!("{WATCHER}{rows}"));
+    scratch.write(
+        "download/watcher/requirements.toml",
+        r#"
+[[requirement]]
+key = "app-windows"
+[[requirement]]
+key = "writable-share"
+when = "links"
+[[requirement]]
+key = "share"
+when = "files"
+"#,
+    );
+    let run = |cmd: &str| said(&context, cmd).1.unwrap();
+    let blocked = |cmd: &str| {
+        let Err(Problem::Failed(failure)) = said(&context, cmd).1 else { panic!("{cmd}") };
+        assert!(failure.0.contains("Watcher"), "{failure}");
+    };
+    let active = || crate::plugins::requirements(&context, &machine);
+    run(&format!("plugins install {}", scratch.path("download/watcher").display()));
+    let Err(Problem::Failed(asked)) = said(&context, "plugins enable win watcher").1 else { panic!() };
+    assert!(asked.0.contains("Open links"));
+    assert_eq!(active(), Default::default());
+    run(&format!("plugins enable win watcher --yes --sha256 {}", named_sha256(&asked.0)));
+    assert!(!crate::app_windows::is_on(&context, &machine));
+    run("set win app-windows on");
+    blocked("set win app-windows off");
+    assert!(crate::app_windows::is_on(&context, &machine));
+    let folder = scratch.path("home/shared");
+    fs::create_dir_all(&folder).unwrap();
+    run(&format!("set win share {}", folder.display()));
+    run("set win share-read-only on");
+    blocked("set win share none");
+    assert!(machine.save(&context).is_err(), "a stale dialog cannot remove the shared folder");
+    run("plugins set win watcher links on");
+    run("set win share-read-only off");
+    blocked("set win share-read-only on");
+    let mut saved = crate::machine::load(&context, "win").unwrap();
+    saved.clipboard = !saved.clipboard;
+    saved.save(&context).unwrap();
+    assert_eq!(active().required_by("clipboard"), None);
+    assert_eq!(active().required_by("share").as_deref(), Some("Watcher"));
+    run("plugins set win watcher links off");
+    run("plugins set win watcher files off");
+    run("set win share none");
+    run("plugins disable win watcher");
+    assert_eq!(active(), Default::default());
+    run("set win app-windows off");
+    run("plugins enable win watcher");
+    assert_eq!(active().required_by("share"), None);
+    fs::write(context.paths.your_plugins().join("watcher/change"), b"changed").unwrap();
+    assert_eq!(active(), Default::default(), "an unapproved update cannot impose locks");
+}
+
+#[test]
+fn a_setting_stays_protected_until_the_last_dependent_plugin_is_off() {
+    let scratch = Scratch::new();
+    let (context, machine) = with_plugin(&scratch);
+    let run = |cmd: &str| said(&context, cmd).1.unwrap();
+    run("set win app-windows on");
+    for (id, name) in [("watcher", "Watcher"), ("other", "Other")] {
+        let manifest = WATCHER.replace("watcher", id).replace("Watcher", name);
+        let source = scratch.write(&format!("download/{id}/plugin.toml"), manifest);
+        scratch.write(&format!("download/{id}/requirements.toml"), "[[requirement]]\nkey='app-windows'");
+        run(&format!("plugins install {}", source.parent().unwrap().display()));
+        let ask = format!("plugins enable win {id}");
+        let Err(Problem::Failed(asked)) = said(&context, &ask).1 else { panic!() };
+        run(&format!("{ask} --yes --sha256 {}", named_sha256(&asked.0)));
+    }
+    let owners = || crate::plugins::requirements(&context, &machine).required_by("app-windows");
+    assert_eq!(owners().as_deref(), Some("Other and Watcher"));
+    run("plugins disable win other");
+    assert_eq!(owners().as_deref(), Some("Watcher"));
+    assert!(crate::app_windows::set_on(&context, &machine, false).is_err());
+    run("plugins disable win watcher");
+    assert_eq!(owners(), None);
+    assert!(crate::app_windows::is_on(&context, &machine));
+    run("set win app-windows off");
+}

@@ -9,7 +9,7 @@ use guesthouse_app_core::tasks::State;
 use guesthouse_app_core::testing::Scratch;
 use guesthouse_ui::areas::devices::{
     CardVm, ChoiceVm, DevicesAction, DevicesArea, DevicesChoice, DevicesRow, DevicesStepper, DevicesSwitch,
-    NoteVm, StepperVm,
+    NoteVm, PluginVm, StepperVm,
 };
 use guesthouse_ui::{GuestKind, MachineGlyph, MachineIcon, MachineTint, TabId, UiAction};
 
@@ -378,8 +378,75 @@ fn an_icon_picked_on_its_card_is_saved_shown_in_the_sidebar_and_reset_to_the_kin
 const WATCHER: &str = "api = 1\nid = \"watcher\"\nname = \"Watcher\"\nversion = \"1.0.0\"\nrun = \"external\"\n\
                        capabilities = [\"events\"]\n";
 
+#[test]
+fn plugin_requirements_lock_only_the_affected_controls_until_disabled() {
+    use guesthouse_app_core::{app_windows, plugins};
+
+    let scratch = Scratch::new();
+    let mut machines = machines(&scratch);
+    std::fs::create_dir_all(scratch.path("shared")).unwrap();
+    machines[0].share = scratch.path("shared").display().to_string();
+    machines[0].share_read_only = false;
+    let mut app = app_with(&scratch, machines);
+    let machine = app.current().unwrap().machine.clone();
+    let folder = scratch.write("download/watcher/plugin.toml", WATCHER);
+    scratch.write(
+        "download/watcher/requirements.toml",
+        r#"[[requirement]]
+key = "app-windows"
+[[requirement]]
+key = "writable-share"
+"#,
+    );
+    plugins::install(&app.context, folder.parent().unwrap()).unwrap();
+    let plugins::Enabling::Asks { sha256, .. } =
+        plugins::enable(&app.context, &machine, "watcher", None).unwrap()
+    else {
+        panic!("new plugin needs approval");
+    };
+    plugins::enable(&app.context, &machine, "watcher", Some(&sha256)).unwrap();
+
+    act(&mut app, UiAction::SelectTab(TabId::Apps));
+    app.update(Message::Tick);
+    run_jobs(&mut app);
+    let switch = area(&app, 0).apps.unwrap().switch;
+    assert!(!switch.on && switch.can_edit, "allow repairing an incompatible setting");
+    act(&mut app, devices(DevicesAction::Toggle(DevicesSwitch::AppWindows)));
+    run_jobs(&mut app);
+    app.update(Message::Tick);
+    run_jobs(&mut app);
+    let switch = area(&app, 0).apps.unwrap().switch;
+    assert!(switch.on && !switch.can_edit && switch.subtitle.contains("Watcher"));
+
+    let sharing =
+        |app: &App| crate::view_model::build(app).machines[0].areas.network.sharing.clone().unwrap();
+    act(&mut app, UiAction::SelectTab(TabId::Sharing));
+    run_jobs(&mut app);
+    let vm = sharing(&app);
+    assert!(vm.can_edit && vm.folder_lock.unwrap().contains("Watcher"));
+    assert!(vm.read_only_lock.unwrap().contains("Watcher"));
+    app.entry_mut("w11").unwrap().machine.share_read_only = true;
+    assert!(sharing(&app).read_only_lock.is_none(), "write access can be restored");
+
+    plugins::disable(&app.context, &machine, "watcher").unwrap();
+    for _ in 0..3 {
+        app.update(Message::Tick);
+        run_jobs(&mut app);
+    }
+    assert!(sharing(&app).folder_lock.is_none());
+    assert!(area(&app, 0).apps.unwrap().switch.can_edit);
+    assert!(app_windows::is_on(&app.context, &machine), "unlocking preserves the user's choice");
+}
+
 fn plugins_card(app: &App) -> CardVm<DevicesRow> {
     area(app, 0).plugins.expect("the Plugins card once the shelf is read")
+}
+
+fn plugin(card: &CardVm<DevicesRow>, id: &str) -> Option<PluginVm> {
+    card.rows.iter().find_map(|row| match row {
+        DevicesRow::Plugin(vm) if vm.header.id == id => Some(vm.clone()),
+        _ => None,
+    })
 }
 
 fn question(card: &CardVm<DevicesRow>) -> Option<guesthouse_ui::areas::devices::QuestionVm> {
@@ -407,45 +474,61 @@ fn a_plugin_is_added_from_a_folder_and_turned_on_only_once_the_user_says_yes() {
     assert!(model.path_request.is_none());
     run_jobs(&mut app);
     run_jobs(&mut app);
-    let row = note(&plugins_card(&app), "plugin-watcher").expect("its row");
+    let watcher = |app: &App| plugin(&plugins_card(app), "plugin-watcher").expect("its row");
+    let vm = watcher(&app);
+    let row = vm.header;
     assert_eq!((row.title.as_str(), row.subtitle.as_str()), ("Watcher 1.0.0", "Off for this machine."));
     assert_eq!(row.buttons.len(), 1);
     assert_eq!(row.buttons[0].label, "Show Options");
-    act(&mut app, devices(row.buttons[0].action.clone()));
-    let actions = note(&plugins_card(&app), "plugin-actions/watcher").unwrap();
-    assert_eq!(
-        actions.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(),
-        ["Turn On", "Log", "Remove"]
-    );
-
-    act(&mut app, devices(DevicesAction::PluginOn("watcher".into())));
+    assert!(!vm.on && vm.can_edit);
+    act(&mut app, devices(vm.action));
     let asked = question(&plugins_card(&app)).expect("it asks first");
     assert_eq!(asked.title, "Turn On Watcher for Windows 11?");
     assert!(asked.body.contains("runs as you"), "{}", asked.body);
     assert!(app.jobs.whats().is_empty(), "nothing changes until the user says yes");
+    assert!(!watcher(&app).can_edit);
+    act(&mut app, devices(DevicesAction::Answer(false)));
+    assert!(!watcher(&app).on && watcher(&app).can_edit);
+    assert!(note(&plugins_card(&app), "plugin-actions/watcher").is_none());
+    let action = watcher(&app).action;
+    act(&mut app, devices(action));
     act(&mut app, devices(DevicesAction::Answer(true)));
+    assert!(!watcher(&app).can_edit, "wait for the write");
     run_jobs(&mut app);
     run_jobs(&mut app);
-    let row = note(&plugins_card(&app), "plugin-watcher").unwrap();
-    assert_eq!(row.subtitle, "On. It runs while the machine does.");
-    assert_eq!(row.buttons[0].label, "Hide Options");
-    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
-
-    act(&mut app, devices(DevicesAction::PluginOff("watcher".into())));
+    let vm = watcher(&app);
+    assert!(vm.on && vm.can_edit);
+    assert_eq!(vm.header.subtitle, "On. It runs while the machine does.");
+    assert_eq!(vm.header.buttons[0].label, "Show Options");
+    act(&mut app, devices(vm.header.buttons[0].action.clone()));
+    let vm = watcher(&app);
+    assert!(vm.on);
+    assert_eq!(vm.header.buttons[0].label, "Hide Options");
+    let actions = note(&plugins_card(&app), "plugin-actions/watcher").unwrap();
+    assert_eq!(actions.buttons.len(), 3);
+    assert_eq!(actions.buttons[0].label, "Log");
+    assert!(
+        matches!(&actions.buttons[1].action, DevicesAction::RestorePluginSettings(id) if id == "watcher")
+    );
+    assert_eq!(actions.buttons[2].label, "Remove");
+    act(&mut app, devices(vm.action));
     run_jobs(&mut app);
     run_jobs(&mut app);
-    act(&mut app, devices(DevicesAction::PluginOn("watcher".into())));
+    let vm = watcher(&app);
+    assert!(!vm.on);
+    assert_eq!(vm.header.buttons[0].label, "Hide Options");
+    act(&mut app, devices(vm.action));
     assert!(question(&plugins_card(&app)).is_none(), "what was agreed to is kept");
     run_jobs(&mut app);
     run_jobs(&mut app);
-    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
+    assert!(watcher(&app).on);
 
     act(&mut app, devices(DevicesAction::RemovePlugin("watcher".into())));
     assert_eq!(question(&plugins_card(&app)).unwrap().title, "Remove Watcher?");
     act(&mut app, devices(DevicesAction::Answer(true)));
     run_jobs(&mut app);
     run_jobs(&mut app);
-    assert!(note(&plugins_card(&app), "plugin-watcher").is_none());
+    assert!(plugin(&plugins_card(&app), "plugin-watcher").is_none());
 }
 
 const SETTINGS: &str = "[[setting]]\nkey = \"sound\"\nlabel = \"Sound\"\nkind = \"toggle\"\ndefault = true\n\
@@ -520,6 +603,16 @@ fn a_plugin_that_is_on_has_a_row_for_each_setting_which_sets_it() {
     run_jobs(&mut app);
     assert_eq!(saved(&app, "every"), Some(SettingValue::Number(12)));
     assert_eq!(field(&app).as_deref(), Some("12"));
+    for confirm in [false, true] {
+        act(&mut app, devices(DevicesAction::RestorePluginSettings("watcher".into())));
+        assert_eq!(question(&plugins_card(&app)).unwrap().id, "plugin-restore-settings");
+        act(&mut app, devices(DevicesAction::Answer(confirm)));
+        run_jobs(&mut app);
+        run_jobs(&mut app);
+        assert_eq!(saved(&app, "sound").is_none(), confirm);
+        assert_eq!(AppPlugins::read(&app.context.paths.plugin_settings()).settings.is_empty(), confirm);
+        assert_eq!(switch(&plugins_card(&app), DevicesSwitch::PluginSetting(0)), Some((confirm, true)));
+    }
 }
 
 #[test]
@@ -559,22 +652,72 @@ fn zip_install_reviews_first_and_enables_only_the_selected_machine() {
     }
     act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
     assert!(
-        note(&plugins_card(&app), "plugin-watcher")
+        plugin(&plugins_card(&app), "plugin-watcher")
             .unwrap()
+            .header
             .block
             .as_deref()
             .unwrap()
             .contains("Terms for Watcher")
     );
-    assert_eq!(note(&plugins_card(&app), "plugin-actions/watcher").unwrap().buttons[0].label, "Turn Off");
+    assert!(plugin(&plugins_card(&app), "plugin-watcher").unwrap().on);
+    let update = scratch.path("another-file-name.zip");
+    let mut w = ZipWriter::new(std::fs::File::create(&update).unwrap());
+    w.start_file("plugin.toml", SimpleFileOptions::default()).unwrap();
+    w.write_all(WATCHER.replace("Watcher", "Observer").replace("1.0.0", "1.1.0").as_bytes()).unwrap();
+    w.finish().unwrap();
+    act(&mut app, devices(DevicesAction::AddPluginZip));
+    let request = crate::view_model::build(&app).path_request.unwrap();
+    act(&mut app, UiAction::PathsChosen { id: request.id, paths: vec![update] });
+    run_jobs(&mut app);
+    let review = question(&plugins_card(&app)).unwrap();
+    assert!(review.body.contains("Watcher 1.0.0 → Observer 1.1.0"));
+    act(&mut app, devices(DevicesAction::Answer(true)));
+    run_jobs(&mut app);
+    run_jobs(&mut app);
+    assert_eq!(plugin(&plugins_card(&app), "plugin-watcher").unwrap().header.title, "Observer 1.1.0");
+    assert!(plugin(&plugins_card(&app), "plugin-watcher").unwrap().on);
     act(&mut app, UiAction::SelectMachine("ubuntu".into()));
     act(&mut app, UiAction::SelectTab(TabId::Plugins));
     crate::actions::devices::plugins::read(&mut app);
     run_jobs(&mut app);
     assert!(note(&area(&app, 1).plugins.unwrap(), "plugin-actions/watcher").is_none());
-    act(&mut app, devices(DevicesAction::PluginMenu("watcher".into())));
-    assert_eq!(
-        note(&area(&app, 1).plugins.unwrap(), "plugin-actions/watcher").unwrap().buttons[0].label,
-        "Turn On"
-    );
+    let vm = plugin(&area(&app, 1).plugins.unwrap(), "plugin-watcher").unwrap();
+    assert!(!vm.on && vm.can_edit);
+    assert_eq!(vm.action, DevicesAction::PluginOn("watcher".into()));
+}
+
+#[test]
+fn plugins_follow_the_selected_machine_even_during_another_read() {
+    use guesthouse_app_core::machine::Kind;
+    let scratch = Scratch::new();
+    let mut guests = machines(&scratch);
+    guests[1].kind = Kind::Linux;
+    let mut app = app_with(&scratch, guests);
+    for id in ["app-fit", "linux-tool", "watcher"] {
+        let mut contents = WATCHER.replace("watcher", id);
+        if id == "linux-tool" {
+            contents.insert_str(0, "target = \"linux\"\n");
+        }
+        let file = scratch.write(&format!("download/{id}/plugin.toml"), contents);
+        guesthouse_app_core::plugins::install(&app.context, file.parent().unwrap()).unwrap();
+    }
+    act(&mut app, UiAction::SelectTab(TabId::Plugins));
+    assert!(app.jobs.whats().contains(&"plugins w11".to_owned()));
+    act(&mut app, UiAction::SelectMachine("ubuntu".into()));
+    assert_eq!(app.tab, TabId::Plugins);
+    run_jobs(&mut app);
+    run_jobs(&mut app);
+    let linux = area(&app, 1).plugins.unwrap();
+    assert!(linux.note.contains("2 plugins for Linux"), "{linux:?}");
+    assert!(plugin(&linux, "plugin-linux-tool").is_some());
+    assert!(plugin(&linux, "plugin-app-fit").is_none());
+    assert!(plugin(&linux, "plugin-watcher").is_some());
+    act(&mut app, UiAction::SelectMachine("w11".into()));
+    assert_eq!(app.tab, TabId::Plugins);
+    run_jobs(&mut app);
+    let windows = plugins_card(&app);
+    assert!(windows.note.contains("2 plugins for Windows"));
+    assert!(plugin(&windows, "plugin-linux-tool").is_none());
+    assert!(plugin(&windows, "plugin-app-fit").is_some());
 }

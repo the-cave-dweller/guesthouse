@@ -15,6 +15,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+mod popup_edges;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]

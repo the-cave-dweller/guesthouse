@@ -82,11 +82,14 @@ pub fn act(app: &mut App, action: UiAction) {
             if app.entry(&id).is_some() {
                 app.selected = Some(id);
                 crate::view_model::keep_to_offered_tabs(app);
+                // Refresh an open catalogue on selection, before the next periodic tick.
+                devices::plugins::tick(app);
             }
         }
         UiAction::SelectTab(tab) => {
             app.more_menu_open = false;
             app.tab = tab;
+            devices::plugins::tick(app);
         }
         UiAction::StartMachine(_) => with_current(app, App::start_machine),
         UiAction::StopMachine(_) => with_current(app, App::stop_machine),

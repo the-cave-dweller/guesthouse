@@ -112,7 +112,13 @@ impl Host<'_> {
             return self.log(id, "a second connection was refused while the first is open");
         }
         let served = self.plugins.get_mut(id).expect("served");
-        served.link = Some(Link { connection, subscribed: BTreeSet::new(), watches_screen: false });
+        served.link = Some(Link {
+            connection,
+            subscribed: BTreeSet::new(),
+            watches_screen: false,
+            scheduling: Default::default(),
+            media: Default::default(),
+        });
         served.state.connected = true;
         let hello = Hello {
             plugin: id.to_owned(),
@@ -123,7 +129,12 @@ impl Host<'_> {
             },
             granted: served.run.granted.iter().map(|capability| capability.word().to_owned()).collect(),
             settings: served.run.settings.clone(),
-            key: read_key(&self.notes, id),
+            // A reused slot can still have a Windows payload key from an earlier start.
+            key: if self.machine.kind == crate::machine::Kind::Windows {
+                read_key(&self.notes, id)
+            } else {
+                None
+            },
         };
         self.send(id, &hello.packet());
         self.log(id, "its program connected");

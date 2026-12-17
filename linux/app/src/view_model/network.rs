@@ -38,7 +38,15 @@ pub fn fill(app: &App, entry: &Entry, area: &mut NetworkArea) {
     if !fixed {
         area.network = Some(network_vm(state, entry, facts, off));
         area.forwards = Some(forwards_vm(state, machine, off));
-        area.sharing = Some(sharing_vm(machine, facts, entry.status.state == State::Off, off));
+        let mut sharing = sharing_vm(machine, facts, entry.status.state == State::Off, off);
+        if sharing.has_folder {
+            let plugins = &app.areas.devices.plugins;
+            sharing.folder_lock = plugins.lock_reason(machine, "share");
+            if !sharing.read_only {
+                sharing.read_only_lock = plugins.lock_reason(machine, "share-read-only");
+            }
+        }
+        area.sharing = Some(sharing);
         area.advanced = Some(advanced_vm(state, machine, facts, off));
     }
     if windows {
@@ -222,6 +230,8 @@ fn sharing_vm(machine: &Machine, facts: Option<&facts::Facts>, stopped: bool, of
         folder_place: place(machine, facts.and_then(|facts| facts.share_address.as_deref())),
         has_folder: !share.is_empty(),
         read_only: machine.share_read_only,
+        folder_lock: None,
+        read_only_lock: None,
         can_edit: off,
         virtiofs: None,
     }

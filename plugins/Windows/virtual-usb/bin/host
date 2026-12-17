@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+import os
+import signal
+import socket
+import sys
+sys.dont_write_bytecode = True
+
+from bridge import Bridge, SessionEnded
+
+
+def main():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+        sock.settimeout(5)
+        sock.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        bridge = Bridge(sock, os.environ["GUESTHOUSE_MACHINE"])
+        name = bridge.hello()
+        sock.setblocking(False)
+        if not (os.getenv("WAYLAND_DISPLAY") or os.getenv("DISPLAY") or os.getenv("QT_QPA_PLATFORM")):
+            bridge.send("status", level="error", text="Open a Linux desktop session to select devices.")
+            return
+        try:
+            from PySide6.QtCore import QSocketNotifier, QTimer
+            from PySide6.QtWidgets import QApplication
+            from panel import Panel
+        except ImportError:
+            bridge.send("status", level="error", text="Install PySide6 to use the device picker.")
+            return
+        app = QApplication([sys.argv[0]])
+        app.setQuitOnLastWindowClosed(False)
+        app.setApplicationName("Virtual USB")
+        notifier = QSocketNotifier(sock.fileno(), QSocketNotifier.Type.Read)
+        timer = QTimer()
+
+        def safe(fn, *, forward=False):
+            def run(*args):
+                try:
+                    return fn(*args) if forward else fn()
+                except SessionEnded:
+                    pass
+                except Exception as exc:
+                    # Exceptions escaping a Qt slot don't unwind app.exec().
+                    # Fail closed even if a packet, send or stream setup fails.
+                    print("Virtual USB link stopped", type(exc).__name__, file=sys.stderr)
+                notifier.setEnabled(False)
+                timer.stop()
+                app.exit(0)
+            return run
+
+        bridge.panel = Panel(name, safe(bridge.connect_source, forward=True),
+                             safe(bridge.disconnect_source, forward=True))
+        notifier.activated.connect(safe(bridge.read))
+        timer.timeout.connect(safe(bridge.check))
+        signal.signal(signal.SIGTERM, lambda *_: app.quit())
+        signal.signal(signal.SIGINT, lambda *_: app.quit())
+        timer.start(350)
+        try:
+            bridge.check()
+            app.exec()
+        finally:
+            notifier.setEnabled(False)
+            timer.stop()
+            bridge.stop()
+
+
+if __name__ == "__main__":
+    main()

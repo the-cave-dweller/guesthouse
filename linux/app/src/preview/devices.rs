@@ -248,8 +248,13 @@ fn made_up_plugins(app: &mut App) {
             run: None,
         },
     ];
-    app.areas.devices.plugins.facts =
-        Some(PluginFacts { host_ram_mib: 16384, machine: "w11".into(), plugins, problems: Vec::new() });
+    app.areas.devices.plugins.facts = Some(PluginFacts {
+        nvidia_adapters: Vec::new(),
+        host_ram_mib: 16384,
+        machine: "w11".into(),
+        plugins,
+        problems: Vec::new(),
+    });
 }
 
 /// What the facts job would have read for a machine made from a recipe, lean, with folders left out

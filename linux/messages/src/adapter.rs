@@ -277,10 +277,18 @@ impl DisplayMode {
 /// The driver model as adapter queries spell it.
 pub const DRIVER_MODEL_NUMBER: u32 = 3000;
 
-/// The card's PCI identity. The subsystem fields repeat the card's own numbers.
-pub fn physical_adapter_ids(vendor: u16, device: u16, revision: u8, out: &mut Vec<u8>) {
-    let (vendor, device) = (u32::from(vendor), u32::from(device));
-    for field in [0, vendor, device, vendor, device, u32::from(revision), 0] {
+/// D3DKMT_QUERY_DEVICE_IDS for physical adapter zero. Keep the historical fallback
+/// for recordings and backends that have no board information.
+pub fn physical_adapter_ids(
+    vendor: u16,
+    device: u16,
+    revision: u8,
+    subsystem: Option<(u16, u16)>,
+    out: &mut Vec<u8>,
+) {
+    let (board_vendor, board) = subsystem.unwrap_or((vendor, device));
+    for field in [0, vendor.into(), device.into(), board_vendor.into(), board.into(), u32::from(revision), 0]
+    {
         put_u32(out, field);
     }
 }
@@ -355,6 +363,16 @@ mod tests {
         assert_eq!(out.len(), 16 + 8 + 160 + 520 + 8);
         let id = crate::wire::utf16_until_zero(&out[184..]);
         assert_eq!(id, "PCI\\VEN_1234&DEV_ABCD");
+    }
+
+    #[test]
+    fn physical_adapter_reports_the_board_separately_from_the_chip() {
+        for (subsystem, expected) in [(Some((3, 4)), [3, 4]), (None, [1, 2])] {
+            let mut out = Vec::new();
+            physical_adapter_ids(1, 2, 5, subsystem, &mut out);
+            let fields = [0u32, 1, 2, expected[0], expected[1], 5, 0];
+            assert_eq!(out, fields.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        }
     }
 
     #[test]

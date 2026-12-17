@@ -570,6 +570,23 @@ fn a_copy_channel_makes_the_generations_copy_class() {
 
 type Guest = Session<NvidiaBackend<FakeRm>, SparseMemory>;
 
+#[test]
+fn physical_adapter_query_keeps_the_board_ids_on_each_generation() {
+    use guesthouse_messages::adapter::AdapterQuery;
+    for card in [&FAKE_TURING, &FAKE_AMPERE, &FAKE_ADA, &FAKE_BLACKWELL] {
+        let mut backend = started(card);
+        backend.report_board_ids();
+        let mut session = session_on(backend);
+        let mut query = message(Command::QueryAdapter, HEADER_SIZE + 8);
+        set_u32(&mut query, HEADER_SIZE, AdapterQuery::PHYSICAL_ADAPTER_IDS);
+        set_u32(&mut query, HEADER_SIZE + 4, 28);
+        let reply = send(&mut session, &query);
+        // Success, physical index, chip vendor and model, board vendor and model, revision, bus.
+        let expected = [0, 0, 0x10DE, card.device, 1, 0x5555, 0xA1, 0];
+        assert_eq!(reply, expected.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+    }
+}
+
 fn send(session: &mut Guest, message: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     assert_eq!(session.handle_message(message, TICKET, &mut out), Answer::Now);
@@ -577,7 +594,10 @@ fn send(session: &mut Guest, message: &[u8]) -> Vec<u8> {
 }
 
 fn guest_on(card: &FakeCard) -> Guest {
-    let backend = started(card);
+    session_on(started(card))
+}
+
+fn session_on(backend: NvidiaBackend<FakeRm>) -> Guest {
     let limits = MemoryLimits::new(backend.facts(), None, 16 << 30);
     let mut config = Config::new(limits);
     config.frame_wait = Duration::ZERO;

@@ -9,6 +9,39 @@ const UNZOOM_FORGET_MS: i64 = 5000;
 // maximized again within this of being taken out: not the user's hand
 const ZOOM_AGAIN_MS: i64 = 700;
 
+// Keep ownership on the HWND so a replacement helper can undo a
+// previous session's occlusion workaround, even after an abrupt exit.
+// A pre-existing layered window, including one at alpha 254, is never ours.
+const LAYER_OWNER: windows_sys::core::PCWSTR = windows_sys::w!("Guesthouse.AppWindows.LayerOwner.1");
+fn marked(h: Hwnd, pid: u32) -> bool {
+    // SAFETY: the property holds an integer token, never a pointer to dereference.
+    pid != 0
+        && unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(hwnd(h), LAYER_OWNER) as usize
+                == pid as usize
+        }
+}
+fn forget_layer(h: Hwnd) {
+    // SAFETY: remove only our property on the matching window.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::RemovePropW(hwnd(h), LAYER_OWNER);
+    }
+}
+fn layer_matches(h: Hwnd) -> bool {
+    let (mut alpha, mut flags) = (0u8, 0u32);
+    // SAFETY: local output parameters, no colour key requested.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetLayeredWindowAttributes(
+            hwnd(h),
+            std::ptr::null_mut(),
+            &mut alpha,
+            &mut flags,
+        ) != 0
+            && flags == LWA_ALPHA
+            && alpha == ALPHA_FOR_CURE
+    }
+}
+
 impl Helper {
     // ================================================================ Parking
     // Moves every app window that has a cell so that its frame sits at its cell, and puts back one that has left. Left alone: popups, which
@@ -76,8 +109,18 @@ impl Helper {
             return;
         }
         let ex = window_long(h, GWL_EXSTYLE);
-        // the app's own layered window: leave it alone
+        if c.pid == 0 || thread_process(h).1 != c.pid {
+            return;
+        }
         if (ex & WS_EX_LAYERED) != 0 {
+            if marked(h, c.pid) {
+                if layer_matches(h) {
+                    c.cured = true;
+                } else {
+                    // The application now owns the opacity.
+                    forget_layer(h);
+                }
+            }
             return;
         }
         let no_caption = (c.style & WS_CAPTION) != WS_CAPTION;
@@ -85,11 +128,30 @@ impl Helper {
         if no_caption && covers_screen(c) {
             return;
         }
+        c.cure_tries += 1;
+        // SAFETY: store an integer identifying the window's process. If
+        // Windows won't let us track the change, don't make it.
+        if unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetPropW(
+                hwnd(h),
+                LAYER_OWNER,
+                c.pid as usize as *mut _,
+            )
+        } == 0
+        {
+            return;
+        }
         set_window_long(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        if (window_long(h, GWL_EXSTYLE) & WS_EX_LAYERED) == 0 {
+            forget_layer(h);
+            return;
+        }
         set_layered_alpha(h, ALPHA_FOR_CURE);
-        if (window_long(h, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 {
+        if layer_matches(h) {
             c.cured = true;
-            c.cure_tries += 1;
+        } else {
+            set_window_long(h, GWL_EXSTYLE, window_long(h, GWL_EXSTYLE) & !WS_EX_LAYERED);
+            forget_layer(h);
         }
     }
 
@@ -297,13 +359,17 @@ impl Helper {
             return;
         }
         c.cured = false;
-        if !is_window(h) || is_hung(h) {
+        if !is_window(h) || is_hung(h) || thread_process(h).1 != c.pid || !marked(h, c.pid) {
             return;
         }
         let ex = window_long(h, GWL_EXSTYLE);
-        if (ex & WS_EX_LAYERED) != 0 {
+        if (ex & WS_EX_LAYERED) != 0 && layer_matches(h) {
             set_window_long(h, GWL_EXSTYLE, ex & !WS_EX_LAYERED);
+            if (window_long(h, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 {
+                return;
+            }
         }
+        forget_layer(h);
     }
 
     // ================================================================ Square corners

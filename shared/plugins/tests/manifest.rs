@@ -29,7 +29,15 @@ fn a_manifest_says_what_runs_and_what_it_asks_for() {
     assert_eq!(full.run(), Run::Program("bin/pad-bridge"));
     let mut asked = full.capabilities();
     asked.sort();
-    assert_eq!(asked, Capability::ALL.to_vec());
+    // Keep the original v1 fixture byte-for-byte. New permissions are opt-in.
+    assert_eq!(asked, Capability::ALL[..8]);
+    let both = common::read("full.plugin.toml").replace(
+        r#""adjust-memory""#,
+        r#""adjust-memory", "schedule-vcpus", "schedule-io", "virtual-media""#,
+    );
+    let mut expanded = Manifest::parse(&both).unwrap().capabilities();
+    expanded.sort();
+    assert_eq!(expanded, Capability::ALL);
     assert_eq!(full.setting("rumble").unwrap().default, SettingValue::Toggle(true));
     assert_eq!(full.guest_port("bulk").unwrap().guest, Some(43241));
     let control = full.guest_port("control").unwrap();
@@ -293,5 +301,32 @@ fn manual_rows_are_local_to_the_machine_and_do_not_request_usb_access() {
         assert!(row.value_from_text("yes").is_err());
         assert!(Manifest::parse(&body.replace("false", "true")).is_err());
         assert!(Manifest::parse(&(body + "scope = 'app'\n")).is_err());
+    }
+}
+
+#[test]
+fn nvidia_controls_are_versioned_local_and_declarative() {
+    let package = include_str!("../../../plugins/Windows/nvidia-api/plugin.toml");
+    let example = Manifest::parse(package).unwrap();
+    assert_eq!(example.nvidia_gpu_pv, Some(2));
+    assert!(sentences(&example).iter().any(|line| line.contains("physical board")));
+    let first =
+        package.rsplit_once("[[setting]]").unwrap().0.replace("nvidia_gpu_pv = 2", "nvidia_gpu_pv = 1");
+    assert_eq!(Manifest::parse(&first).unwrap().nvidia_gpu_pv, Some(1));
+    assert!(sentences(&example).iter().any(|line| line.contains("NVIDIA GPU-PV")));
+    assert_eq!(Manifest::parse(HEAD).unwrap().nvidia_gpu_pv, None);
+    for changed in [
+        package.replace("nvidia_gpu_pv = 2", "nvidia_gpu_pv = 0"),
+        package.replace("nvidia_gpu_pv = 2", "nvidia_gpu_pv = 1"),
+        package.replace("nvidia_gpu_pv = 2", "nvidia_gpu_pv = 3"),
+        package.replace("report_board_ids", "custom_board_id"),
+        package.replace("default = false", "default = true"),
+        package.replace("Machine setting", "0000:01:00.0"),
+        package.replace("native_nvapi", "custom_script"),
+        package.replace("kind = \"text\"", "kind = \"text\"\nscope = \"app\""),
+        package.replace("capabilities = []", "run = \"external\""),
+        package.replace("capabilities = []", "capabilities = [\"events\"]"),
+    ] {
+        assert!(Manifest::parse(&changed).is_err(), "{changed}");
     }
 }

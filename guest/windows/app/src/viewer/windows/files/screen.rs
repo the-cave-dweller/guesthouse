@@ -11,7 +11,7 @@
 
 use super::com::{self, DragAction, DropSource, DropTarget, FileDrop};
 use super::dropped::{self, Dropped};
-use super::{Desk, DragState};
+use super::{Caught, Desk, DragState};
 use std::cell::RefCell;
 use std::fs;
 use std::io;
@@ -50,7 +50,7 @@ struct Shared {
     state: AtomicU8,
     /// The host's drag went away. Set from a listening thread.
     abandoned: AtomicBool,
-    caught: Mutex<Option<Vec<PathBuf>>>,
+    caught: Mutex<Option<Caught>>,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -310,11 +310,9 @@ fn pad_decides(action: DragAction) -> DragAction {
 }
 
 /// A drag came onto the catcher.
-fn catcher_sees(paths: Vec<PathBuf>) {
-    if let Some(shared) = shared()
-        && !paths.is_empty()
-    {
-        *shared.caught.lock().unwrap_or_else(PoisonError::into_inner) = Some(paths);
+fn catcher_sees(kind: Caught) {
+    if let Some(shared) = shared() {
+        *shared.caught.lock().unwrap_or_else(PoisonError::into_inner) = Some(kind);
     }
 }
 
@@ -379,7 +377,7 @@ impl Desk for Screen {
         on_windows(|| shared().map(|shared| hide(shared.catcher())));
     }
 
-    fn caught(&self) -> Option<Vec<PathBuf>> {
+    fn caught(&self) -> Option<Caught> {
         shared()?.caught.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 

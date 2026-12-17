@@ -66,6 +66,13 @@ pub fn fill(app: &App, entry: &Entry, area: &mut DevicesArea) {
     area.guest = guest(app, machine, status, facts);
     area.machine = facts.map(|facts| remove(machine, status, facts, asked, state.removing.is_some()));
     area.apps = (machine.kind == Kind::Windows).then(|| apps::apps(machine, &state.apps));
+    if let Some(apps) = &mut area.apps
+        && apps.switch.on
+        && let Some(reason) = state.plugins.lock_reason(machine, guesthouse_app_core::app_windows::SETTING)
+    {
+        apps.switch.can_edit = false;
+        apps.switch.subtitle = reason;
+    }
     area.usb = Some(usb(machine, status, state.usb.facts.as_ref(), asked));
     area.plugins = plugins::card(machine, &state.plugins, asked, area.usb.as_ref());
     area.security = Some(CardVm {

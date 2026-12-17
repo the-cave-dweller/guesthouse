@@ -17,6 +17,9 @@ pub const MEMORY_FRAMES_VARIABLE: &str = "GUESTHOUSE_MEMORY_FRAMES";
 /// Where on the PCI bus the card a machine's GPU-PV runs on is, as `0000:01:00.0`: the card it was
 /// given, or the NVIDIA card setup chose. Empty if it isn't known.
 pub fn machine_card(context: &Context, machine: &Machine) -> String {
+    if let Some(address) = crate::plugins::running_nvidia_card(context, machine) {
+        return address;
+    }
     if machine.amd_gpu.is_empty() { setup_card(context) } else { machine.amd_gpu.clone() }
 }
 

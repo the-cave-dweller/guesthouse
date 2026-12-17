@@ -7,7 +7,7 @@ use crate::capability::Capability;
 use crate::failure::{Failure, Result};
 use crate::guest::Guest;
 use crate::parts::{GuestPort, PortKind, UsbMatch, check_ports, check_usb};
-use crate::setting::{Setting, check_settings};
+use crate::setting::{Scope, Setting, SettingKind, SettingValue, check_settings};
 use crate::shape::{
     DESCRIPTION_LONGEST, NAME_LONGEST, Version, id_problem, path_problem, plain_line, shown, version_problem,
 };
@@ -16,6 +16,10 @@ use std::collections::BTreeSet;
 
 /// The plugin API this build speaks. A manifest says which it was made for, and another is refused.
 pub const API_VERSION: u32 = 1;
+/// The Linux host owns these operations. A package can only expose their fixed settings.
+pub const NVIDIA_GPU_PV_VERSION: u32 = 2;
+pub const NVIDIA_ADAPTER: &str = "nvidia_adapter";
+pub const SAVED_ADAPTER: &str = "Machine setting";
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// `run` for a plugin whose program the user starts themselves, and which connects to Guesthouse.
 pub const EXTERNAL: &str = "external";
@@ -36,6 +40,15 @@ pub enum Run<'a> {
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub api: u32,
+    /// Loaded only from the package, outside the API 1 manifest format.
+    #[serde(skip)]
+    pub requirements: Vec<crate::Requirement>,
+    /// Optional guest family for plugins without a system-specific payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::GuestSystem>,
+    /// Optional host extension. Earlier parsers reject unknown fields before install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvidia_gpu_pv: Option<u32>,
     /// Names the plugin's folder, its services and ports in the guest, and its line in a machine's file.
     pub id: String,
     pub name: String,
@@ -139,6 +152,10 @@ impl Manifest {
         check_ports(&self.guest_ports)?;
         check_usb(&self.usb_devices)?;
         check_settings(&self.settings)?;
+        self.check_target()?;
+        if let Some(version) = self.nvidia_gpu_pv {
+            self.check_nvidia_controls(version)?;
+        }
         if let Some(windows) = &self.guest.windows {
             let tcp: BTreeSet<&str> = self
                 .guest_ports
@@ -147,6 +164,42 @@ impl Manifest {
                 .map(|port| port.name.as_str())
                 .collect();
             windows.check(&tcp)?;
+        }
+        Ok(())
+    }
+
+    fn check_nvidia_controls(&self, version: u32) -> Result<()> {
+        if !(1..=NVIDIA_GPU_PV_VERSION).contains(&version) {
+            return Err(Failure(format!(
+                "This plugin needs nvidia_gpu_pv {version}. The host supports versions 1 through {NVIDIA_GPU_PV_VERSION}."
+            )));
+        }
+        if self.run.is_some() || !self.capabilities.is_empty() || self.settings.is_empty() {
+            return Err(Failure(
+                "nvidia_gpu_pv requires a settings-only plugin with no capabilities.".into(),
+            ));
+        }
+        for row in &self.settings {
+            let valid = match row.key.as_str() {
+                NVIDIA_ADAPTER => {
+                    row.kind == SettingKind::Text
+                        && row.default == SettingValue::Text(SAVED_ADAPTER.into())
+                        && row.longest.is_none_or(|max| max >= 12)
+                }
+                "report_board_ids" if version >= 2 => {
+                    row.kind == SettingKind::Toggle && row.default == SettingValue::Toggle(false)
+                }
+                "native_nvapi" | "display_model" => {
+                    row.kind == SettingKind::Toggle && row.default == SettingValue::Toggle(false)
+                }
+                _ => false,
+            };
+            if !valid || row.scope != Scope::Machine {
+                return Err(Failure(format!(
+                    "Invalid nvidia_gpu_pv setting {}. Use machine-scoped controls with safe defaults.",
+                    row.key
+                )));
+            }
         }
         Ok(())
     }

@@ -339,9 +339,7 @@ impl Helper {
             c.park_tries = 0;
             c.park_after = 0;
             c.unzoom_tries = 0;
-            if !c.popup {
-                self.read_caption(h);
-            }
+            self.read_caption(h);
         }
         self.place_again();
     }

@@ -5,6 +5,12 @@
 # and the kept display only folds the GPU into the display's adapter: OpenGL is then composed through
 # a copy of its window, and no Vulkan program can import memory. So the host names it by what Windows
 # sees. Windows reads the name at boot, so a change counts from the next start.
+# A snapshot can bring back a label after its plugin has been removed. Report
+# the guest's own restore record so an ordinary start can undo it as well.
+if ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Guesthouse' -ErrorAction SilentlyContinue).GpuPvDisplayLabel) {
+    'kept: GPU-PV label record'
+}
+
 $hardwareId = 'Root\GuesthouseDisplay'
 try {
     # A guest without our display driver has no such key, and nothing to name.

@@ -1,18 +1,43 @@
-# Resolve known folders in the signed-in Windows profile, including relocated ones.
-$folders = @{
-    DESKTOP = [Environment]::GetFolderPath('DesktopDirectory')
-    DOCUMENTS = [Environment]::GetFolderPath('MyDocuments')
-    PICTURES = [Environment]::GetFolderPath('MyPictures')
-    VIDEOS = [Environment]::GetFolderPath('MyVideos')
-    MUSIC = [Environment]::GetFolderPath('MyMusic')
-    DOWNLOAD = (New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path
+# Resolve the signed-in profile each time. A Known Folder ID is stable
+# across languages, OneDrive moves and custom display names.
+$shell = New-Object -ComObject Shell.Application
+$folders = @{}
+$ids = @{
+    DESKTOP   = 'B4BFCC3A-DB2C-424C-B029-7FE99A87C641'
+    DOCUMENTS = 'FDD39AD0-238F-46AF-ADB4-6C85480369C7'
+    DOWNLOAD  = '374DE290-123F-4565-9164-39C4925E467B'
+    PICTURES  = '33E28130-4E1E-4676-835A-98395C3BC3BB'
+    VIDEOS    = '18989B1D-99B5-455B-841C-AB7C74E4DDFC'
+    MUSIC     = '4BD8D571-6D19-48D3-BE97-422220080E43'
+}
+$fallbacks = @{
+    DESKTOP = 'DesktopDirectory'
+    DOCUMENTS = 'MyDocuments'
+    PICTURES = 'MyPictures'
+    VIDEOS = 'MyVideos'
+    MUSIC = 'MyMusic'
+}
+foreach ($kind in $ids.Keys) {
+    $item = $null
+    try { $item = $shell.Namespace('shell:::{' + $ids[$kind] + '}').Self } catch { $item = $null }
+    $place = $item.Path
+    if (!$place -or !(Test-Path -LiteralPath $place -PathType Container -ErrorAction SilentlyContinue)) {
+        if ($kind -eq 'DOWNLOAD') {
+            $place = $shell.Namespace('shell:Downloads').Self.Path
+        } else {
+            $place = [Environment]::GetFolderPath($fallbacks[$kind])
+        }
+    }
+    if ($place -and $place -ne $env:USERPROFILE -and $place -ne [IO.Path]::GetPathRoot($place)) {
+        $folders[$kind] = $place
+    }
 }
 $wsh = New-Object -ComObject WScript.Shell
 $marker = 'Guesthouse Plasma folder ' + $data.token
 if (!$data.remove) {
     # The WebDAV drive may appear after the interactive desktop.
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $drives = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.DisplayRoot -match '^\\\\10\.0\.2\.4(@80)?\\' })
+        $drives = @(Find-SharedVolume)
         if ($drives.Count -gt 0) { break }
         Start-Sleep -Milliseconds 750
     }
@@ -20,6 +45,8 @@ if (!$data.remove) {
 }
 foreach ($kind in $folders.Keys) {
     $folder = $folders[$kind]
+    # Never let one redirected role remove another role's shortcut.
+    if (@($folders.Values | Where-Object { $_ -eq $folder }).Count -ne 1) { continue }
     if (!$folder -or !(Test-Path -LiteralPath $folder -PathType Container)) { continue }
     $path = Join-Path $folder ("Linux (" + $data.machine + ").lnk")
     $exists = Test-Path -LiteralPath $path

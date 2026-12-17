@@ -1,6 +1,7 @@
 //! Placing cells: where each goes, packing them, and the pictures of hidden ones.
 
 use super::native::*;
+use super::scan::{register_thumbnail, unregister_thumbnail};
 use super::state::*;
 use windows_sys::Win32::Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DwmUpdateThumbnailProperties};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
@@ -8,10 +9,228 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInf
 // the host grows the screen after 0.5 s; the new mode takes about a second more
 pub const NEWCOMER_WAIT_MS: i64 = 3000;
 
+impl Cell {
+    // A cascading menu may be flipped or moved by the compositor. Never
+    // bake it into an owner's pixels while a separate cell is available.
+    pub(super) fn chromium_menu(&self) -> bool {
+        self.popup && self.cls.starts_with("Chrome_WidgetWin_")
+    }
+
+    // A menu already drawn over the owner's atlas pixels can be covered
+    // by a cached title or sidebar. Give it one independent picture from
+    // measurement through dismissal. Keep passive hints and skin parts
+    // in their original composition path.
+    pub(super) fn command_surface(&self) -> bool {
+        self.popup
+            && self.style & WS_POPUP != 0
+            && self.style & (WS_CAPTION | WS_THICKFRAME | WS_DISABLED) == 0
+            && self.ex_style & WS_EX_TRANSPARENT == 0
+            && matches!(
+                self.cls.as_str(),
+                "Microsoft.UI.Content.PopupWindowSiteBridge" | "Xaml_WindowedPopupClass"
+            )
+            && self.src_w >= 64
+            && self.src_h >= 24
+    }
+    // Windows Forms wraps the native tooltip class with a version prefix
+    // and an assembly suffix. Don't identify the application by its title.
+    fn native_tip(&self) -> bool {
+        self.cls.eq_ignore_ascii_case("tooltips_class32")
+            || (self.cls.starts_with("WindowsForms")
+                && self
+                    .cls
+                    .split('.')
+                    .nth(1)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("tooltips_class32")))
+    }
+
+    pub(super) fn interactive_popup(&self) -> bool {
+        if !self.popup
+            || self.player_skin()
+            || self.style & WS_DISABLED != 0
+            || self.ex_style & WS_EX_TRANSPARENT != 0
+            || self.native_tip()
+        {
+            return false;
+        }
+        self.cls == "MozillaDropShadowWindowClass"
+            || self.cls == "#32768"
+            || self.command_surface()
+            || (self.owner != 0
+                && self.style & WS_POPUP != 0
+                && self.style & (WS_CAPTION | WS_THICKFRAME) == 0
+                && self.ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0)
+    }
+    pub(super) fn separate_popup(&self) -> bool {
+        self.chromium_menu() || (self.popup && (self.independent_popup || self.drag_image))
+    }
+
+    // Only a viewer with a local preview can own a file drag. Tabs
+    // and other application sprites stay clipped to their native owner.
+    pub(super) fn host_file_preview(&self) -> bool {
+        self.drag_image && (self.shell_source != 0 || self.exe.eq_ignore_ascii_case("explorer.exe"))
+    }
+
+    pub(super) fn set_shell_source(&mut self, source: Hwnd) {
+        if self.shell_source != source {
+            self.shell_source = source;
+            self.on_site = false;
+            self.site_under = 0;
+            self.placed = false;
+            self.thumb_dirty = true;
+        }
+    }
+
+    pub(super) fn update_popup_mode(&mut self, planes: bool, file_preview: bool, now: i64) {
+        self.translate_popup = planes && self.popup;
+        if !self.translate_popup && self.live_value {
+            self.live_value = false;
+            self.placed = false;
+        }
+        let drag = planes
+            && self.popup
+            && self.cls.eq_ignore_ascii_case("SysDragImage")
+            && (file_preview || !self.exe.eq_ignore_ascii_case("explorer.exe"));
+        self.independent_popup = planes && !drag && self.interactive_popup();
+        if !drag || !file_preview {
+            self.set_shell_source(0);
+        }
+        if drag != self.drag_image {
+            self.drag_image = drag;
+            self.on_site = false;
+            self.site_under = 0;
+            self.in_done = drag || !self.popup;
+            self.in_l = 0;
+            self.in_t = 0;
+            self.in_r = 0;
+            self.in_b = 0;
+            self.in_tries = 0;
+            self.have_cand = false;
+            self.clear_wait = 0;
+            self.in_at = now + INSET_FIRST_MS;
+            self.light = false;
+            self.move_at = 0;
+            self.placed = false;
+            self.thumb_dirty = true;
+        }
+        if self.independent_popup && !self.in_done && self.in_tries == 0 && self.clear_wait == 0 {
+            self.in_at = self.in_at.min(now + 16);
+        }
+    }
+
+    // Only the matching host request may skip the interactive resize delay.
+    fn host_size_arrived(&mut self, w: i32, h: i32, now: i64) -> bool {
+        let Some((tw, th, until)) = self.host_size else { return false };
+        let matched = (w, h) == (tw, th) && now <= until;
+        if matched || now > until {
+            self.host_size = None;
+        }
+        matched
+    }
+
+    // Legacy Media Player replaces its video surface when the skin is
+    // resized. DWM can keep accepting updates to the old thumbnail while
+    // showing only the backing colour and the separate playback controls.
+    pub(super) fn player(&self) -> bool {
+        !self.popup && self.player_skin()
+    }
+
+    fn player_skin(&self) -> bool {
+        self.cls == "WMP Skin Host" && self.exe.eq_ignore_ascii_case("wmplayer.exe")
+    }
+
+    // The video is already present in the owner. While the child has no
+    // surface DWM substitutes a small icon tile for its full-size picture.
+    // Compare the uncropped source and the actual frame in guest pixels.
+    // The title and transport strips have their own matching dimensions.
+    pub(super) fn player_placeholder(&self) -> bool {
+        self.popup
+            && self.player_skin()
+            && self.src_w < self.frame.r - self.frame.l
+            && self.src_h < self.frame.b - self.frame.t
+    }
+
+    pub fn schedule_rebind(&mut self, at: i64) {
+        if self.player() {
+            self.rebind_at = at + PARK_SETTLE_MS;
+            self.rebind_checks = 0;
+        }
+    }
+
+    // The display mode or the final placement can change after the
+    // source size settles. Verify at most twice, never once per frame.
+    pub fn check_player(&mut self, now: i64) {
+        if self.rebind_at == 0 && self.player() {
+            self.rebind_checks = 2;
+            self.rebind_at = now + SETTLE_MS + PARK_SETTLE_MS;
+        }
+    }
+
+    // New control surfaces and changing labels may invalidate the parent
+    // even if its geometry didn't change. Never sample during ordinary
+    // repaints or for an unrelated or independently placed popup.
+    fn owner_to_check(&self) -> Option<Hwnd> {
+        (self.translate_popup
+            && self.on_site
+            && self.site_under != 0
+            && self.active
+            && self.placed
+            && !self.hidden
+            && !self.iconic
+            && self.thumb_dirty
+            && !self.drag_image
+            && (self.live_value || (!self.thumb_applied && self.owner == self.site_under)))
+            .then_some(self.site_under)
+    }
+
+    fn check_owner(&mut self, now: i64) {
+        if self.rebind_at == 0
+            && !self.player()
+            && !self.popup
+            && self.placed
+            && !self.hidden
+            && self.active
+            && !self.iconic
+        {
+            self.rebind_at = now + 16;
+            self.rebind_checks = 2;
+        }
+    }
+
+    fn showing_backdrop(&self, vx: i32, vy: i32) -> bool {
+        if self.cell_w < 48 || self.cell_h < 48 {
+            return false;
+        }
+        // Avoid the transport, replay controls, title and letterboxing.
+        [1, 2].into_iter().all(|i| {
+            let x = vx + self.x + i * self.cell_w / 3;
+            let y = vy + self.y + self.cell_h / 3;
+            super::popups::capture_overlay(x, y, 8, 2).as_deref().is_some_and(player_backdrop)
+        })
+    }
+}
+
+pub(super) fn player_backdrop(pixels: &[u32]) -> bool {
+    // The overlay brush in form::paint, in the DIB's BGR byte order.
+    pixels.len() == 16 && pixels.iter().all(|p| p & 0xff_ffff == 0x282830)
+}
+
 // ================================================================ Placement
 /// Whether two rectangles, each (x, y, w, h), overlap.
 pub fn hit((ax, ay, aw, ah): (i32, i32, i32, i32), (bx, by, bw, bh): (i32, i32, i32, i32)) -> bool {
     ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+}
+
+// System pickers can live above even our topmost DWM surface. A
+// centered picker left in place while waiting for more space would
+// become part of every unrelated crop it intersects. Only an admitted
+// interactive tool in a planes session needs the immediate slot.
+pub(super) fn system_dialog(c: &Cell) -> bool {
+    c.active
+        && !c.popup
+        && !c.iconic
+        && !c.cloaked
+        && super::scan::interactive_tool(c.style, c.ex_style, c.fg, true)
 }
 
 // Whether a window with no spot still waits for the screen to grow for it.
@@ -30,6 +249,41 @@ pub fn site_window(c: &Cell, b: &Cell) -> bool {
         && !b.hidden
         && !b.iconic
         && !b.on_site
+}
+
+// A common file dialog embeds the same shell view as Explorer. Use
+// the focused control's ancestry, not the caption, locale or program.
+// Never inspect file paths or synchronously message the UI thread.
+pub(super) fn shell_drag_source(pid: u32) -> Hwnd {
+    // SAFETY: initialize the output structure with its documented size.
+    let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    // SAFETY: thread zero requests the foreground GUI thread.
+    if pid == 0 || unsafe { GetGUIThreadInfo(0, &mut info) } == 0 {
+        return 0;
+    }
+    let root = info.hwndActive as Hwnd;
+    if root == 0 || thread_process(root).1 != pid {
+        return 0;
+    }
+    for start in [info.hwndFocus, info.hwndCapture] {
+        let mut h = start as Hwnd;
+        let mut shell = false;
+        for _ in 0..16 {
+            if h == 0 {
+                break;
+            }
+            if h == root {
+                if shell {
+                    return root;
+                }
+                break;
+            }
+            shell |= class_of(h).eq_ignore_ascii_case("SHELLDLL_DefView");
+            h = get_ancestor(h, GA_PARENT);
+        }
+    }
+    0
 }
 
 pub fn in_move_size(h: Hwnd) -> bool {
@@ -65,16 +319,139 @@ pub fn update_thumbnail(thumb: isize, properties: &DWM_THUMBNAIL_PROPERTIES) -> 
     unsafe { DwmUpdateThumbnailProperties(thumb, properties) == 0 }
 }
 
+// Registering a DWM thumbnail and supplying its visible crop are separate
+// operations. Keep the previous group intact until every update succeeds.
+// A popup can disappear between either call, even during one placement pass.
+fn stage_pictures(
+    ids: impl Iterator<Item = Hwnd>,
+    mut register: impl FnMut(Hwnd) -> Option<isize>,
+    mut apply: impl FnMut(Hwnd, isize) -> bool,
+    mut discard: impl FnMut(isize),
+) -> Option<Vec<(Hwnd, isize)>> {
+    let mut next = Vec::new();
+    for id in ids {
+        if let Some(t) = register(id) {
+            next.push((id, t));
+            if apply(id, t) {
+                continue;
+            }
+        }
+        for (_, t) in next {
+            discard(t);
+        }
+        return None;
+    }
+    Some(next)
+}
+
+// A live value tip belongs to the captured control. Moving it to
+// a separate atlas slot recreates the popup on every slider step.
+fn value_tip(c: &Cell, owner: &Cell, capture: Hwnd) -> bool {
+    let unit = owner.caption_h;
+    c.popup
+        && !owner.popup
+        && !owner.hidden
+        && capture != 0
+        && capture == owner.src
+        && !c.drag_image
+        && c.style & (WS_CAPTION | WS_THICKFRAME) == 0
+        && c.pid != 0
+        && (c.pid == owner.pid || c.pid == owner.app_pid)
+        && (c.owner == owner.src || (c.owner == 0 && c.parent == owner.src))
+        && (c.parent == 0 || c.parent == owner.src)
+        && !c.fg
+        && (16..=100).contains(&unit)
+        && (c.native_tip()
+            || matches!(
+                c.cls.as_str(),
+                "Microsoft.UI.Content.PopupWindowSiteBridge" | "Xaml_WindowedPopupClass"
+            ))
+        && (1..=unit * 5).contains(&c.src_w)
+        && (1..=unit * 2).contains(&c.src_h)
+        && c.src_w < owner.cell_w
+        && c.src_h < owner.cell_h
+}
+
+pub(super) fn left_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: only the current primary mouse button state, no event history.
+    unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
+}
+
+fn captured_root() -> Hwnd {
+    // SAFETY: the foreground thread supplies the current capture HWND.
+    let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    // SAFETY: info is writable and initialized with its size.
+    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 || info.hwndCapture.is_null() {
+        return 0;
+    }
+    get_ancestor(info.hwndCapture as Hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT)
+}
+
+// Some XAML islands use pointer capture without exposing an HWND
+// capture to GetGUIThreadInfo. In that case require an active press,
+// an edge-adjacent value label and its foreground owner.
+fn tracking_value(c: &Cell, owner: &Cell) -> bool {
+    if !value_tip(c, owner, owner.src) || !site_window(c, owner) {
+        return false;
+    }
+    let capture = captured_root();
+    if capture != 0 {
+        return capture == owner.src;
+    }
+    if !owner.fg || !left_held() {
+        return false;
+    }
+    let mut pt = windows_sys::Win32::Foundation::POINT::default();
+    // SAFETY: pt is writable. No coordinates leave the window helper.
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } == 0 {
+        return false;
+    }
+    let gap = owner.caption_h * 2;
+    (c.frame.l.saturating_sub(gap)..=c.frame.r.saturating_add(gap)).contains(&pt.x)
+        && (c.frame.t.saturating_sub(gap)..=c.frame.b.saturating_add(gap)).contains(&pt.y)
+}
+
+// Keep an edge label in its owner's crop. An additional atlas slot
+// moves every time the number changes width and flashes in KWin.
+fn value_axis(point: i32, size: i32, start: i32, extent: i32) -> i32 {
+    let last = start.saturating_add(extent.saturating_sub(size).max(0));
+    if point < start {
+        start.saturating_add(size).min(last)
+    } else if point > last {
+        last.saturating_sub(size).max(start)
+    } else {
+        point
+    }
+}
+
 impl Helper {
     // Where a popup's picture goes in the overlay to be at the same point of its window's picture as the popup really is over
     // that window: its real place, moved as far as the window's cell lies from the window (nothing for a parked window). One
     // that reaches past an edge (Word opens its dialogs 5 px above the screen, then moves them) is shown that much inside it.
     pub fn site_x(&self, c: &Cell) -> i32 {
-        0.max((c.frame.l + c.in_l - self.vx + c.site_dx).min(self.ov_w - c.cell_w))
+        let x = c.frame.l + c.in_l - self.vx + c.site_dx;
+        let x = if c.live_value
+            && let Some(u) = self.cells.get(c.site_under)
+        {
+            value_axis(x, c.cell_w, u.x, u.cell_w)
+        } else {
+            x
+        };
+        0.max(x.min(self.ov_w - c.cell_w))
     }
 
     pub fn site_y(&self, c: &Cell) -> i32 {
-        0.max((c.frame.t + c.in_t - self.vy + c.site_dy).min(self.ov_h - c.cell_h))
+        let y = c.frame.t + c.in_t - self.vy + c.site_dy;
+        let y = if c.live_value
+            && let Some(u) = self.cells.get(c.site_under)
+        {
+            value_axis(y, c.cell_h, u.y, u.cell_h)
+        } else {
+            y
+        };
+        0.max(y.min(self.ov_h - c.cell_h))
     }
 
     // Does a box of the given size at (x, y) collide with another cell's box? Overflow cells take no space of their own.
@@ -97,11 +474,18 @@ impl Helper {
             let c = &mut self.cells[h];
             c.src_w = sw;
             c.src_h = sh;
+            c.schedule_rebind(now);
         }
-        if !self.cells[h].popup {
-            self.read_caption(h);
-        } else {
+        self.read_caption(h);
+        if self.cells[h].popup {
             let c = &mut self.cells[h];
+            if c.drag_image {
+                c.cell_w = sw.min(self.ov_w);
+                c.cell_h = sh.min(self.ov_h);
+                c.placed = false;
+                c.thumb_dirty = true;
+                return;
+            }
             if c.in_done {
                 // a new size has new margins
                 c.in_done = false;
@@ -120,6 +504,10 @@ impl Helper {
         }
         let (ov_w, ov_h) = (self.ov_w, self.ov_h);
         let c = &mut self.cells[h];
+        let host_size = c.host_size_arrived(sw, sh, now);
+        if c.independent_popup {
+            c.in_at = now + 16;
+        }
         let want_w = (sw - c.in_l - c.in_r).min(ov_w);
         let want_h = (sh - c.in_t - c.in_b).min(ov_h);
         c.thumb_dirty = true;
@@ -146,10 +534,11 @@ impl Helper {
             c.cell_h = c.cell_h.min(want_h);
             c.want_w = want_w;
             c.want_h = want_h;
-            c.move_at = now + SETTLE_MS;
-            if c.move_at == 0 {
-                c.move_at = 1;
-            }
+            c.move_at = if host_size || c.independent_popup || c.native_fullscreen {
+                now.max(1)
+            } else {
+                now + SETTLE_MS
+            };
         } else {
             let c = &mut self.cells[h];
             c.cell_w = want_w;
@@ -242,15 +631,42 @@ impl Helper {
     // Place a cell: a free spot; else an overflow cell at the corner of the work area that hides the cells it lies over.
     // A popup never overflows (it would hide real cells for a moment). With no free spot, which is the case whenever a window
     // fills the screen (a maximized one does, after Unzoom), it is shown where it really is (PlaceOnSite); else it has no picture.
+    // The layout resolves parent chains after placement. The native
+    // owner already exists on the very first frame of a changing value.
+    fn value_owner(&self, h: Hwnd) -> Option<Hwnd> {
+        let c = &self.cells[h];
+        if !c.translate_popup {
+            return None;
+        }
+        let owner = if c.owner != 0 { c.owner } else { c.parent };
+        self.cells.get(owner).filter(|o| tracking_value(c, o)).map(|o| o.src)
+    }
+
     pub fn place_cell(&mut self, h: Hwnd) {
         self.cells[h].on_site = false;
         let (popup, in_done, owner) = {
             let c = &self.cells[h];
             (c.popup, c.in_done, c.owner)
         };
-        if popup && in_done && self.place_inside(h) {
+        if self.cells[h].drag_image {
+            // The cropped image belongs exclusively to its owner, including
+            // while it straddles an edge. Never pack it over another window.
+            self.place_on_site(h);
             return;
         }
+        let label = self.value_owner(h);
+        self.cells[h].live_value = label.is_some();
+        if let Some(under) = label {
+            let c = &mut self.cells[h];
+            c.site_under = under;
+            c.in_done = true;
+            c.clear_wait = 0;
+            c.pre_until = 0;
+        }
+        if popup && (in_done || label.is_some()) && self.place_inside(h) {
+            return;
+        }
+        self.cells[h].live_value = false;
         if self.try_spot(h) {
             return;
         }
@@ -260,10 +676,13 @@ impl Helper {
             return;
         }
         let (pack_l, pack_t) = (self.pack_l, self.pack_t);
+        let immediate = system_dialog(&self.cells[h])
+            && self.desktop_kind == "normal"
+            && self.current().is_some_and(|l| l.wants_planes.load(std::sync::atomic::Ordering::Relaxed));
         let c = &mut self.cells[h];
         // A window that just came gets the screen grown for it (NeedJson counts it) before it would hide the others: as an overflow
         // cell it closed every host window it lay over for the second the screen took to grow, and they opened again after (measured).
-        if !c.popup && waiting(c, now()) {
+        if !immediate && waiting(c, now()) {
             c.placed = false;
             c.overflow = false;
             return;
@@ -316,7 +735,12 @@ impl Helper {
         if w <= 0 || height <= 0 || w > self.ov_w || height > self.ov_h {
             return false;
         }
-        let Some(under) = self.site_cell(h) else { return false };
+        let under = if self.cells[h].live_value {
+            self.cells[h].site_under
+        } else {
+            let Some(under) = self.site_cell(h) else { return false };
+            under
+        };
         let u = self.cells[under].clone();
         let (vx, vy) = (self.vx, self.vy);
         {
@@ -347,6 +771,9 @@ impl Helper {
     // first, as they say where the popup itself lies; until then it has a spot of its own, where they are measured, and a
     // second picture over its window (Preview).
     pub fn place_inside(&mut self, h: Hwnd) -> bool {
+        if self.cells[h].separate_popup() && !self.cells[h].live_value {
+            return false;
+        }
         let (x, y, placed, overflow) = {
             let c = &self.cells[h];
             (c.x, c.y, c.placed, c.overflow)
@@ -355,8 +782,8 @@ impl Helper {
             let c = &self.cells[h];
             if let Some(u) = self.cells.get(c.site_under)
                 // not moved in from an edge of the screen
-                && c.x == c.frame.l + c.in_l - self.vx + c.site_dx
-                && c.y == c.frame.t + c.in_t - self.vy + c.site_dy
+                && (c.live_value || (c.x == c.frame.l + c.in_l - self.vx + c.site_dx
+                && c.y == c.frame.t + c.in_t - self.vy + c.site_dy))
                 && c.x >= u.x
                 && c.y >= u.y
                 && c.x + c.cell_w <= u.x + u.cell_w
@@ -389,10 +816,10 @@ impl Helper {
         // A popup shown on site goes where the popup went, and gets a free spot again if one has come up meanwhile.
         for h in self.cells.keys() {
             let c = &self.cells[h];
-            if c.on_site
-                && c.placed
+            if c.placed
                 && c.active
-                && (c.x != self.site_x(c) || c.y != self.site_y(c) || !self.site_holds(c))
+                && ((c.on_site && (c.x != self.site_x(c) || c.y != self.site_y(c) || !self.site_holds(c)))
+                    || (c.popup && !c.live_value && self.value_owner(h).is_some()))
             {
                 self.cells[h].placed = false;
             }
@@ -427,8 +854,12 @@ impl Helper {
     }
 
     pub fn place_todo(&mut self) {
-        let mut todo: Vec<(i32, Hwnd)> =
-            self.cells.values().filter(|c| !c.placed && c.active).map(|c| (c.order, c.src)).collect();
+        let mut todo: Vec<(i32, Hwnd)> = self
+            .cells
+            .values()
+            .filter(|c| !c.placed && c.active && !c.host_file_preview())
+            .map(|c| (c.order, c.src))
+            .collect();
         if todo.is_empty() {
             return;
         }
@@ -496,6 +927,7 @@ impl Helper {
                     !(b.src == a.src
                         || !b.active
                         || !b.placed
+                        || b.iconic
                         || !b.overflow
                         || (a.overflow && b.stamp < a.stamp))
                         && hit((a.x, a.y, a.cell_w, a.cell_h), (b.x, b.y, b.cell_w, b.cell_h))
@@ -509,6 +941,123 @@ impl Helper {
         }
     }
 
+    // No allocation for the common case of a steady frame. Resolve the
+    // owner from the actual placement, not from the foreground window.
+    pub fn rebind_pictures(&mut self, now: i64) {
+        let mut owners = Vec::new();
+        for c in self.cells.values_mut() {
+            if let Some(h) = c.owner_to_check() {
+                owners.push(h);
+            } else if c.thumb_dirty && c.active && c.placed && !c.hidden && !c.iconic {
+                c.check_player(now);
+            }
+        }
+        for h in owners {
+            if let Some(parent) = self.cells.get_mut(h) {
+                parent.check_owner(now);
+            }
+        }
+        if !self.cells.values().any(|c| c.rebind_at > 0 && c.rebind_at <= now) {
+            return;
+        }
+        for h in self.cells.keys() {
+            let c = &self.cells[h];
+            if c.rebind_at == 0 || c.rebind_at > now {
+                continue;
+            }
+            let c = &mut self.cells[h];
+            c.rebind_at = 0;
+            if !c.active
+                || !c.placed
+                || c.iconic
+                || c.hidden
+                || c.popup
+                || (!c.player() && c.rebind_checks == 0)
+            {
+                continue;
+            }
+            if c.rebind_checks == 0 {
+                c.check_player(now);
+            } else {
+                c.rebind_checks -= 1;
+                if c.rebind_checks > 0 {
+                    c.rebind_at = now + if c.player() { 2 * SETTLE_MS } else { 52 };
+                }
+                if !c.showing_backdrop(self.vx, self.vy) {
+                    continue;
+                }
+            }
+            let mut group: Vec<_> = self
+                .cells
+                .values()
+                .filter(|p| p.active && p.placed && p.popup && p.on_site && p.site_under == h)
+                .map(|p| (std::cmp::Reverse(p.z), p.src))
+                .collect();
+            group.sort_unstable();
+            // Back to front, using exactly the same clipping as a normal
+            // frame. Keep previews hidden for control placeholders.
+            let ids = std::iter::once(h).chain(group.into_iter().map(|(_, id)| id));
+            let replacements = stage_pictures(
+                ids.filter(|&id| {
+                    let c = &self.cells[id];
+                    !c.host_file_preview() && !c.player_placeholder()
+                }),
+                |id| register_thumbnail(self.hwnd, id),
+                |id, thumb| update_thumbnail(thumb, &self.picture_properties(id)),
+                unregister_thumbnail,
+            );
+            let Some(next) = replacements else { continue };
+            for (id, t) in next {
+                let c = &mut self.cells[id];
+                let old = std::mem::replace(&mut c.thumb, t);
+                if old != 0 {
+                    unregister_thumbnail(old);
+                }
+                c.thumb_applied = true;
+                c.thumb_dirty = false;
+                self.preview(id);
+                self.back(id);
+            }
+        }
+    }
+
+    fn picture_properties(&self, h: Hwnd) -> DWM_THUMBNAIL_PROPERTIES {
+        let c = &self.cells[h];
+        let w = c.cell_w.min(c.src_w - c.in_l - c.in_r);
+        let height = c.cell_h.min(c.src_h - c.in_t - c.in_b);
+        // The source rectangle is measured from the window rectangle's corner, which on Windows 10 and 11 lies in the
+        // invisible resize border, about 7 px left of what DWM calls the frame. Start at the frame, or the picture
+        // sits that much to the right with the border's emptiness on its left (seen on a GPU guest).
+        let ox = 0.max(c.frame.l - c.win.l) + c.in_l;
+        let oy = 0.max(c.frame.t - c.win.t) + c.in_t;
+        // A popup on site shows its margins too, as far as they lie over its window: its shadow, in that window's picture.
+        let (mut ml, mut mt, mut mr, mut mb) = (0, 0, 0, 0);
+        if c.popup
+            && c.on_site
+            && let Some(u) = self.cells.get(c.site_under)
+        {
+            ml = 0.max(c.in_l.min(c.x - u.x));
+            mt = 0.max(c.in_t.min(c.y - u.y));
+            mr = 0.max(c.in_r.min(u.x + u.cell_w - c.x - w));
+            mb = 0.max(c.in_b.min(u.y + u.cell_h - c.y - height));
+        }
+        let dest = Rect { l: c.x - ml, t: c.y - mt, r: c.x + w + mr, b: c.y + height + mb };
+        let source = Rect { l: ox - ml, t: oy - mt, r: ox + w + mr, b: oy + height + mb };
+        if c.drag_image {
+            let clipped = self
+                .cells
+                .get(c.site_under)
+                .filter(|u| c.on_site && c.placed && !c.hidden && site_window(c, u))
+                .and_then(|u| super::popups::owner_crop(c, u));
+            match clipped {
+                Some((d, s)) => thumbnail_properties(d, s, true),
+                None => thumbnail_properties(dest, source, false),
+            }
+        } else {
+            thumbnail_properties(dest, source, c.placed && !c.hidden)
+        }
+    }
+
     // Writes the thumbnail properties of cells that changed. Destination = source size = cell size, so nothing is scaled.
     pub fn apply_thumbs(&mut self) {
         for h in self.cells.keys() {
@@ -516,32 +1065,20 @@ impl Helper {
             if !c.active || c.thumb == 0 || !c.thumb_dirty {
                 continue;
             }
-            // keep what a minimized window last showed
-            if c.iconic && c.thumb_applied {
+            // A minimized overlap no longer owns its pixels in the capture atlas.
+            if c.host_file_preview() || c.player_placeholder() || (c.iconic && (c.overflow || c.hidden)) {
+                // This also removes the second picture used during inset measurement.
+                self.hide_pictures(h);
+                self.cells[h].thumb_applied = false;
                 self.cells[h].thumb_dirty = false;
                 continue;
             }
-            let w = c.cell_w.min(c.src_w - c.in_l - c.in_r);
-            let height = c.cell_h.min(c.src_h - c.in_t - c.in_b);
-            // The source rectangle is measured from the window rectangle's corner, which on Windows 10 and 11 lies in the
-            // invisible resize border, about 7 px left of what DWM calls the frame. Start at the frame, or the picture
-            // sits that much to the right with the border's emptiness on its left (seen on a GPU guest).
-            let ox = 0.max(c.frame.l - c.win.l) + c.in_l;
-            let oy = 0.max(c.frame.t - c.win.t) + c.in_t;
-            // A popup on site shows its margins too, as far as they lie over its window: its shadow, in that window's picture.
-            let (mut ml, mut mt, mut mr, mut mb) = (0, 0, 0, 0);
-            if c.popup
-                && c.on_site
-                && let Some(u) = self.cells.get(c.site_under)
-            {
-                ml = 0.max(c.in_l.min(c.x - u.x));
-                mt = 0.max(c.in_t.min(c.y - u.y));
-                mr = 0.max(c.in_r.min(u.x + u.cell_w - c.x - w));
-                mb = 0.max(c.in_b.min(u.y + u.cell_h - c.y - height));
+            // keep what a minimized window last showed
+            if c.iconic {
+                self.cells[h].thumb_dirty = false;
+                continue;
             }
-            let dest = Rect { l: c.x - ml, t: c.y - mt, r: c.x + w + mr, b: c.y + height + mb };
-            let source = Rect { l: ox - ml, t: oy - mt, r: ox + w + mr, b: oy + height + mb };
-            let properties = thumbnail_properties(dest, source, c.placed && !c.hidden);
+            let properties = self.picture_properties(h);
             if update_thumbnail(c.thumb, &properties) {
                 let c = &mut self.cells[h];
                 c.thumb_dirty = false;
@@ -590,4 +1127,177 @@ pub fn packs_into(sizes: &[(i32, i32)], w: i32, h: i32) -> bool {
         }
     }
     true
+}
+
+#[test]
+fn value_tip_stays_only_with_the_current_capture_owner() {
+    let owner = Cell { src: 42, pid: 9, caption_h: 31, cell_w: 1312, cell_h: 628, ..Default::default() };
+    let mut tip = Cell {
+        src: 43,
+        parent: 42,
+        pid: 9,
+        popup: true,
+        independent_popup: true,
+        cls: "Microsoft.UI.Content.PopupWindowSiteBridge".into(),
+        src_w: 72,
+        src_h: 41,
+        ..Default::default()
+    };
+    assert!(value_tip(&tip, &owner, 42));
+    assert!(!value_tip(&tip, &owner, 0));
+    assert!(!value_tip(&tip, &owner, 43));
+    tip.pid = 8;
+    assert!(!value_tip(&tip, &owner, 42));
+    tip.pid = 9;
+    tip.src_h = 330;
+    assert!(!value_tip(&tip, &owner, 42));
+}
+
+#[test]
+fn anchored_value_label_stays_in_its_own_cell_across_edges_and_size_changes() {
+    for size in [28, 45, 48, 72] {
+        for x in [1264, 1267, 1309, 1500, 3312, 3341] {
+            let dest = value_axis(x, size, 1309, 2032);
+            assert!(dest >= 1309 && dest + size <= 3341);
+            if x == 1500 {
+                assert_eq!(x, dest);
+            }
+        }
+    }
+    assert_eq!(value_axis(1754, 28, 619, 1147), 1710);
+}
+
+#[test]
+fn small_value_labels_can_arrive_before_parent_resolution() {
+    let owner = Cell { src: 42, pid: 8, caption_h: 31, cell_w: 1662, cell_h: 922, ..Default::default() };
+    let mut tip = Cell {
+        src: 51,
+        owner: 42,
+        pid: 8,
+        popup: true,
+        cls: "Microsoft.UI.Content.PopupWindowSiteBridge".into(),
+        src_w: 48,
+        src_h: 29,
+        ..Default::default()
+    };
+    assert!(!tip.command_surface());
+    assert!(value_tip(&tip, &owner, 42));
+    tip.parent = 62;
+    assert!(!value_tip(&tip, &owner, 42));
+    tip.parent = 42;
+    tip.owner = 61;
+    assert!(!value_tip(&tip, &owner, 42));
+}
+
+#[test]
+fn owner_checks_coalesce_for_a_burst_of_value_changes() {
+    let mut c = Cell { active: true, placed: true, ..Default::default() };
+    c.check_owner(50);
+    c.check_owner(59);
+    assert_eq!((c.rebind_at, c.rebind_checks), (66, 2));
+    c.rebind_at = 0;
+    c.hidden = true;
+    c.check_owner(100);
+    assert_eq!(c.rebind_at, 0);
+}
+
+#[test]
+fn partial_dwm_group_never_replaces_an_existing_owner() {
+    for (missing, invalid, expected) in
+        [(2, 0, vec![101]), (0, 2, vec![101, 102]), (0, 3, vec![101, 102, 103])]
+    {
+        let mut removed = vec![];
+        let staged = stage_pictures(
+            [1, 2, 3].into_iter(),
+            |h| (h != missing).then_some(100 + h),
+            |h, t| {
+                assert_eq!(t, 100 + h);
+                h != invalid
+            },
+            |t| removed.push(t),
+        );
+        assert!(staged.is_none());
+        assert_eq!(removed, expected);
+    }
+    let ordered = stage_pictures(
+        [7, 3, 5].into_iter(),
+        |h| Some(h + 10),
+        |_, _| true,
+        |_| panic!("discarded a live picture"),
+    );
+    assert_eq!(ordered, Some(vec![(7, 17), (3, 13), (5, 15)]));
+}
+
+#[test]
+fn passive_control_labels_follow_the_captured_application_at_each_scale() {
+    for unit in [31, 39, 46, 62] {
+        let owner = Cell {
+            src: 42,
+            pid: 11,
+            app_pid: 9,
+            caption_h: unit,
+            cell_w: 1280,
+            cell_h: 720,
+            ..Default::default()
+        };
+        let mut tip = Cell {
+            src: 43,
+            owner: 42,
+            pid: 9,
+            popup: true,
+            style: WS_POPUP,
+            ex_style: WS_EX_NOACTIVATE,
+            src_w: unit * 2,
+            src_h: unit + 7,
+            ..Default::default()
+        };
+        for class in [
+            "tooltips_class32",
+            "WindowsForms10.tooltips_class32.app.0.123",
+            "Xaml_WindowedPopupClass",
+            "Microsoft.UI.Content.PopupWindowSiteBridge",
+        ] {
+            tip.cls = class.into();
+            assert!(value_tip(&tip, &owner, 42));
+            assert!(!value_tip(&tip, &owner, 9));
+            tip.drag_image = true;
+            assert!(!value_tip(&tip, &owner, 42));
+            tip.drag_image = false;
+        }
+        for class in ["#32768", "SysDragImage", "ComboLBox", "not.tooltips_class32", "Chrome_WidgetWin_1"] {
+            tip.cls = class.into();
+            assert!(!value_tip(&tip, &owner, 42));
+        }
+    }
+}
+
+#[test]
+fn only_translated_surfaces_can_schedule_a_check_of_their_own_picture() {
+    let mut tip = Cell {
+        src: 43,
+        owner: 42,
+        popup: true,
+        active: true,
+        placed: true,
+        on_site: true,
+        site_under: 42,
+        thumb_dirty: true,
+        ..Default::default()
+    };
+    assert_eq!(tip.owner_to_check(), None);
+    tip.update_popup_mode(true, false, 0);
+    assert_eq!(tip.owner_to_check(), Some(42));
+    tip.site_under = 99;
+    assert_eq!(tip.owner_to_check(), None);
+    tip.site_under = 42;
+    tip.thumb_applied = true;
+    assert_eq!(tip.owner_to_check(), None);
+    tip.live_value = true;
+    assert_eq!(tip.owner_to_check(), Some(42));
+    tip.hidden = true;
+    assert_eq!(tip.owner_to_check(), None);
+    tip.hidden = false;
+    tip.update_popup_mode(false, false, 12);
+    assert!(!tip.live_value && !tip.placed);
+    assert_eq!(tip.owner_to_check(), None);
 }

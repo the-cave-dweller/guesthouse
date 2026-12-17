@@ -45,6 +45,10 @@ pub fn is_software(adapter: &str) -> bool {
     adapter.to_ascii_lowercase().contains("basic render")
 }
 
+pub fn advanced(before: Option<i64>, now: i64) -> bool {
+    before.is_some_and(|v| v >= 0 && now > v)
+}
+
 /// A program with a window, as the tab lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
@@ -55,6 +59,7 @@ pub struct Program {
     /// The adapters it draws on with a 3D engine, by name.
     pub adapters: Vec<String>,
     pub keeps_copy: bool,
+    pub graphics_context: bool,
 }
 
 /// What a program's row says: its state, why when it is worth a look, and whether its setting can be
@@ -67,10 +72,26 @@ pub struct Verdict {
 
 pub fn verdict(program: &Program) -> Verdict {
     if program.adapters.iter().any(|a| is_software(a)) {
+        if program.adapters.iter().any(|a| !is_software(a)) {
+            return Verdict {
+                label: Label { text: "Multiple adapters".into(), tone: Tone::Warning },
+                why: Some("Windows recorded 3D work on the software adapter and another adapter."),
+                setting: true,
+            };
+        }
+        if program.graphics_context {
+            return Verdict {
+                label: Label { text: "GPU context and software activity".into(), tone: Tone::Warning },
+                why: Some(
+                    "NVIDIA lists this process. Windows also recorded 3D activity on the software adapter.",
+                ),
+                setting: true,
+            };
+        }
         return Verdict {
             label: Label { text: "Software rendering".into(), tone: Tone::Warning },
             why: Some(
-                "Draws without the GPU: slow, and on the CPU. Usually the program picked the wrong adapter, or a setting of its own forces software mode.",
+                "Windows measured 3D work on the software adapter. Check the app’s graphics preference and restart it after changing the setting.",
             ),
             setting: true,
         };
@@ -84,8 +105,10 @@ pub fn verdict(program: &Program) -> Verdict {
             setting: true,
         };
     }
-    let label = if program.adapters.is_empty() {
-        Label { text: "Desktop only".into(), tone: Tone::Off }
+    let label = if program.adapters.is_empty() && program.graphics_context {
+        Label { text: "NVIDIA graphics context".into(), tone: Tone::Good }
+    } else if program.adapters.is_empty() {
+        Label { text: "No 3D activity reported".into(), tone: Tone::Off }
     } else {
         Label { text: "On the card".into(), tone: Tone::Good }
     };

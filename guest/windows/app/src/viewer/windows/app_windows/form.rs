@@ -384,9 +384,7 @@ impl Helper {
         self.scale_watch_until = now() + SCALE_WATCH_MS;
         for key in self.cells.keys() {
             self.cells[key].thumb_dirty = true;
-            if !self.cells[key].popup {
-                self.read_caption(key);
-            }
+            self.read_caption(key);
         }
         self.scan_due = true;
         self.kick();
@@ -482,7 +480,12 @@ impl Helper {
             EV_LOCATION | EV_MOVESIZESTART | EV_MOVESIZEEND => {
                 if let Some(c) = self.cells.get_mut(h) {
                     c.loc_dirty = true;
-                    self.kick();
+                    let delay = if c.drag_image || c.independent_popup || c.host_size.is_some() {
+                        8
+                    } else {
+                        DEBOUNCE_MS
+                    };
+                    self.arm_work(delay);
                 }
             }
             EV_NAME => {
@@ -493,12 +496,26 @@ impl Helper {
                     self.arm_work(if since >= TITLE_MS { DEBOUNCE_MS } else { TITLE_MS - since });
                 }
             }
-            // foreground only changes the "focus" flag, found by the next pass
+            // A topmost chooser can be shown before it acquires focus.
+            // The first scan then rejects the still-ownerless tool. Admit
+            // it on activation instead of waiting for the heartbeat.
+            EV_FOREGROUND
+                if self.desktop_kind == "normal"
+                    && self.current().is_some_and(|l| l.wants_planes.load(Ordering::Relaxed))
+                    && self.cells.get(h).is_none_or(|c| !c.active) =>
+            {
+                if window_long(h, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 {
+                    self.raise_overlay();
+                }
+                self.scan_due = true;
+                self.arm_work(1);
+            }
             EV_FOREGROUND => self.kick(),
             EV_DESTROY => {
-                if self.cells.contains(h) {
+                if let Some(c) = self.cells.get(h) {
+                    let delay = if c.popup { 8 } else { DEBOUNCE_MS };
                     self.scan_due = true;
-                    self.kick();
+                    self.arm_work(delay);
                 }
             }
             // show, hide, cloak, uncloak, minimize, restore
@@ -510,7 +527,16 @@ impl Helper {
                 }
                 if get_ancestor(h, GA_PARENT) == desktop_window() {
                     self.scan_due = true;
-                    self.kick();
+                    self.arm_work(
+                        if self
+                            .current()
+                            .is_some_and(|l| l.wants_planes.load(std::sync::atomic::Ordering::Relaxed))
+                        {
+                            8
+                        } else {
+                            DEBOUNCE_MS
+                        },
+                    );
                 }
             }
         }
@@ -548,6 +574,75 @@ impl Helper {
     }
 
     // Only a slow safety net. Hooks can miss windows of higher integrity and windows that change without an event.
+    // Sample only unused pixels. A topmost HWND can still be reported as
+    // visible when the display is actually showing the desktop behind it.
+    // One match is sufficient, one obstruction or failed read is not.
+    pub(super) fn overlay_visible(&self, mut read: impl FnMut(i32, i32) -> Option<u32>) -> Option<bool> {
+        // The shell can put Search and the taskbar above the atlas. Use the
+        // same work area as the packer and try other sides before declaring a
+        // loss. Picking the first empty point each time could sample a single
+        // strip of shell UI three times and hide every application.
+        let (l, t) = (self.pack_l.max(0), self.pack_t.max(0));
+        let (r, b) = (self.pack_r.min(self.ov_w), self.pack_b.min(self.ov_h));
+        let (w, h) = (r - l, b - t);
+        if w < 48 || h < 48 {
+            return None;
+        }
+        let mut misses = 0;
+        for i in [3, 1, 5] {
+            let x = l + w * i / 6;
+            let y = t + h * i / 6;
+            for (x, y) in [(x, b - 4), (r - 4, y), (x, t + 3), (l + 3, y)] {
+                if self.cells.values().any(|c| {
+                    c.active
+                        && c.placed
+                        && !c.hidden
+                        && !c.iconic
+                        && super::place::hit((x - 2, y - 2, 5, 5), (c.x, c.y, c.cell_w, c.cell_h))
+                }) {
+                    continue;
+                }
+                let Some(pixel) = read(self.vx + x, self.vy + y) else { continue };
+                // DIB byte order. Allow small colour conversion differences.
+                if [48u8, 40, 40].into_iter().zip(pixel.to_le_bytes()).all(|(a, b)| a.abs_diff(b) <= 2) {
+                    return Some(true);
+                }
+                misses += 1;
+            }
+        }
+        (misses >= 2).then_some(false)
+    }
+
+    fn check_overlay(&mut self) {
+        if self.desktop_kind != "normal" {
+            return;
+        }
+        let enabled = self.host_maximizes()
+            && self.ov_w == metric(SM_CXSCREEN)
+            && self.ov_h == metric(SM_CYSCREEN)
+            && self.cells.values().any(|c| c.active && c.placed && !c.iconic);
+        let visible = if enabled {
+            self.overlay_visible(|x, y| super::popups::capture_overlay(x, y, 1, 1)?.first().copied())
+        } else {
+            Some(true)
+        };
+        let old = self.overlay_health;
+        self.overlay_health = old.observe(visible);
+        if self.overlay_health == old {
+            return;
+        }
+        if self.overlay_health == OverlayHealth::Retry {
+            // Repaint once, without moving or activating any real window.
+            set_layered_alpha(self.hwnd, 255);
+            invalidate(self.hwnd, Rect { l: 0, t: 0, r: self.ov_w, b: self.ov_h });
+            for c in self.cells.values_mut() {
+                c.thumb_dirty = true;
+            }
+        }
+        self.scan_due = true;
+        self.kick();
+    }
+
     fn on_heartbeat(&mut self) {
         let now = now();
         if std::path::Path::new(QUIT_FILE).exists() {
@@ -562,6 +657,7 @@ impl Helper {
         if now - self.last_top >= 1000 {
             self.last_top = now;
             self.raise_overlay();
+            self.check_overlay();
         }
         if now - self.last_scan >= SCAN_MS {
             self.scan_due = true;

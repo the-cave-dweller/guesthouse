@@ -282,6 +282,9 @@ fn serve_nvidia(
     start_publisher(Maker::Nvidia, setup.card_address.as_ref());
     let locked = lock_files(&needs)?;
     let mut backend: NvidiaBackend<LinuxRm> = start_backend(&setup)?;
+    if env::var(guesthouse_daemon::card_choice::BOARD_IDS_VARIABLE).as_deref() == Ok("1") {
+        backend.report_board_ids();
+    }
     if let Some(micros) =
         timeslice("GUESTHOUSE_TIMESLICE_US", env::var("GUESTHOUSE_TIMESLICE_US").ok().as_deref())
     {

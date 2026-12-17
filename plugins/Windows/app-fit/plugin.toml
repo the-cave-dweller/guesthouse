@@ -1,8 +1,8 @@
 api = 1
 id = "app-fit"
-name = "Plasma Desktop Integration for Windows"
-description = "Wayland app windows, optional color and cursor sharing, Dolphin actions and folder links. Uses the signed-in Windows account. Requires App Windows."
-version = "0.1.21"
+name = "Windows to Plasma Translation Layer"
+description = "Wayland windows, color, cursor, Plasma app choices and shared folders. Uses the signed-in Windows account. Requires App Windows."
+version = "0.1.104"
 run = "bin/host"
 capabilities = ["events"]
 
@@ -19,6 +19,30 @@ kind = "choice"
 label = "Desktop resolution on next viewer start"
 choices = ["linux", "adaptive"]
 default = "linux"
+
+[[setting]]
+key = "hdr_video_white"
+kind = "toggle"
+label = "Use HDR video white (203 nits)"
+default = false
+
+[[setting]]
+key = "floating_title"
+kind = "toggle"
+label = "Floating title bar"
+default = false
+
+[[setting]]
+key = "transparency"
+kind = "toggle"
+label = "Transparency and high performance"
+default = false
+
+[[setting]]
+key = "title_blur"
+kind = "toggle"
+label = "Blur behind translucent title bars"
+default = true
 
 [[setting]]
 key = "task_border"
@@ -42,6 +66,30 @@ default = true
 key = "open_with"
 kind = "toggle"
 label = "Open files from Dolphin in Windows"
+default = false
+
+[[setting]]
+key = "plasma_defaults"
+kind = "toggle"
+label = "Offer Plasma default apps in Windows"
+default = false
+
+[[setting]]
+key = "large_files"
+kind = "toggle"
+label = "Large files drive (read-only)"
+default = false
+
+[[setting]]
+key = "direct_open"
+kind = "toggle"
+label = "Skip prompts for copies and .exe opens"
+default = false
+
+[[setting]]
+key = "run_exe"
+kind = "toggle"
+label = "Open .exe in this Windows by default"
 default = false
 
 [[setting]]
@@ -73,3 +121,34 @@ key = "game_cursor"
 kind = "toggle"
 label = "Capture hidden cursor on click (Wayland)"
 default = false
+
+[[setting]]
+key = "plasma_requests"
+kind = "choice"
+label = "Windows notifications in Plasma"
+choices = ["requests", "all", "off"]
+default = "requests"
+
+[[setting]]
+key = "plasma_tray"
+kind = "toggle"
+label = "Show Windows icons in the Plasma tray"
+default = false
+
+[[setting]]
+key = "classify_apps"
+kind = "toggle"
+label = "Sort Windows apps into Plasma categories"
+default = true
+
+[[setting]]
+key = "plasma_visibility"
+kind = "button"
+label = "Choose visible menu and tray apps"
+default = false
+
+[[setting]]
+key = "controls"
+kind = "toggle"
+label = "Show viewer controls in the Plasma tray"
+default = true

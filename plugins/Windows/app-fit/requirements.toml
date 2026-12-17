@@ -1,0 +1,10 @@
+[[requirement]]
+key = "app-windows"
+
+[[requirement]]
+key = "writable-share"
+when = "plasma_defaults"
+
+[[requirement]]
+key = "share"
+when = "large_files"

@@ -37,6 +37,28 @@ pub fn sentences(manifest: &Manifest) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if manifest.nvidia_gpu_pv.is_some() {
+        said.push("At the next full Windows start, Guesthouse can apply the NVIDIA GPU-PV settings you select for this machine. Native NVAPI can affect DLSS.".into());
+    }
+    if manifest.nvidia_gpu_pv == Some(2) && manifest.setting("report_board_ids").is_some() {
+        said.push("If enabled, Windows applications can read the selected GPU's physical board vendor and model IDs.".into());
+    }
+    for rule in &manifest.requirements {
+        let what = match rule.key {
+            crate::HostRequirement::AppWindows => "App windows on",
+            crate::HostRequirement::Share => "the shared folder connected",
+            crate::HostRequirement::WritableShare => "the shared folder connected and writable",
+        };
+        let when = rule
+            .when
+            .as_deref()
+            .and_then(|key| manifest.setting(key))
+            .map(|row| format!(" with {} on", row.label))
+            .unwrap_or_default();
+        said.push(format!(
+            "While enabled{when}, this plugin requires {what}. Guesthouse blocks conflicting changes."
+        ));
+    }
     for capability in manifest.capabilities() {
         let what = capability.what_it_may_do();
         match capability {

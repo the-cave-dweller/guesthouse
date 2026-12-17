@@ -14,9 +14,6 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_ADAPTERREGISTRYINFO,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
-};
 use windows_sys::Win32::System::Performance::{
     PDH_HCOUNTER, PDH_MORE_DATA, PDH_RAW_COUNTER_ITEM_W, PdhAddEnglishCounterW, PdhCollectQueryData,
     PdhGetRawCounterArrayW, PdhOpenQueryW,
@@ -38,17 +35,16 @@ use super::wide;
 use crate::parse;
 use crate::programs::{self, Luid, Program};
 
-const PREFERENCES_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
-/// WARP, Direct3D's software renderer, which a program drawing without the GPU loads.
-const SOFTWARE_DLL: &str = "d3d10warp.dll";
-const SOFTWARE_NAME: &str = "Microsoft Basic Render Driver";
+mod nvidia;
 
-/// The open counters, and what was learnt of each process, kept only for those still running.
+const PREFERENCES_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+/// The open counters, and adapter names for this window.
 pub struct Gpu {
     query: Owned,
     counter: PDH_HCOUNTER,
     adapters: HashMap<Luid, String>,
-    software: HashMap<u32, bool>,
+    previous: HashMap<String, i64>,
+    graphics: Option<nvidia::Graphics>,
 }
 
 // SAFETY: the query is used by one thread at a time, behind the window's own state.
@@ -71,18 +67,23 @@ impl Gpu {
         // DXGI's names first: under GPU-PV the kernel's registry names don't resolve.
         let mut names = adapters();
         names.extend(dxgi_adapters());
-        Some(Gpu { query, counter, adapters: names, software: HashMap::new() })
+        let graphics = names
+            .values()
+            .any(|s| s.to_ascii_lowercase().contains("nvidia"))
+            .then(nvidia::Graphics::open)
+            .flatten();
+        Some(Gpu { query, counter, adapters: names, previous: HashMap::new(), graphics })
     }
 
     /// The programs with a window now, each with the adapters it draws on.
     pub fn look(&mut self) -> Vec<Program> {
         let engines = self.engines();
+        let contexts = self.graphics.as_ref().map(nvidia::Graphics::contexts).unwrap_or_default();
         let preferences: HashMap<String, bool> = text_values(HKEY_CURRENT_USER, PREFERENCES_KEY)
             .into_iter()
             .map(|(path, data)| (path.to_lowercase(), programs::keeps_window_copy(&data)))
             .collect();
         let windows = windows();
-        self.software.retain(|pid, _| windows.iter().any(|(id, _)| id == pid));
         let mut out = Vec::new();
         for (pid, title) in windows {
             let path = image_path(pid).unwrap_or_default();
@@ -95,13 +96,15 @@ impl Gpu {
                 .collect();
             adapters.sort();
             adapters.dedup();
-            if adapters.is_empty()
-                && *self.software.entry(pid).or_insert_with(|| loads_module(pid, SOFTWARE_DLL))
-            {
-                adapters.push(SOFTWARE_NAME.to_owned());
-            }
             let keeps_copy = preferences.get(&path.to_lowercase()).copied().unwrap_or(false);
-            out.push(Program { pid, title, exe, adapters, keeps_copy });
+            out.push(Program {
+                pid,
+                title,
+                exe,
+                adapters,
+                keeps_copy,
+                graphics_context: contexts.contains(&pid),
+            });
         }
         programs::sort(&mut out);
         out
@@ -110,6 +113,7 @@ impl Gpu {
     /// Which adapters each process has a 3D engine on, from the counters' instance names.
     fn engines(&mut self) -> HashMap<u32, HashSet<Luid>> {
         let mut out: HashMap<u32, HashSet<Luid>> = HashMap::new();
+        let previous = std::mem::take(&mut self.previous);
         // SAFETY: the query is open.
         if unsafe { PdhCollectQueryData(self.query.raw()) } != 0 {
             return out;
@@ -127,13 +131,19 @@ impl Gpu {
         }
         // SAFETY: `count` items at the buffer's start, their names inside it.
         for item in unsafe { std::slice::from_raw_parts(items, count as usize) } {
-            if item.szName.is_null() {
+            // A loaded software DLL and an unused 3D context are both
+            // common with GPU-PV. Compare consecutive cumulative counts.
+            if item.szName.is_null() || item.RawValue.CStatus > 1 || item.RawValue.FirstValue < 0 {
                 continue;
             }
             let length = (0..).take_while(|&i| unsafe { *item.szName.add(i) } != 0).count();
             let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(item.szName, length) });
             if let Some(engine) = programs::parse_engine(&name).filter(|e| e.kind == "3D") {
-                out.entry(engine.pid).or_default().insert(engine.luid);
+                let value = item.RawValue.FirstValue;
+                if programs::advanced(previous.get(&name).copied(), value) {
+                    out.entry(engine.pid).or_default().insert(engine.luid);
+                }
+                self.previous.insert(name, value);
             }
         }
         out
@@ -316,23 +326,4 @@ pub fn image_path(pid: u32) -> Option<String> {
         QueryFullProcessImageNameW(process.raw(), PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut length)
     } != 0)
         .then(|| String::from_utf16_lossy(&buffer[..length as usize]))
-}
-
-/// Whether a process has a DLL loaded, by its file name.
-fn loads_module(pid: u32, name: &str) -> bool {
-    // SAFETY: the snapshot is closed when dropped.
-    let Some(snapshot) = Owned::handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) }) else {
-        return false;
-    };
-    // SAFETY: a plain struct whose size the call checks.
-    let mut entry: MODULEENTRY32W = unsafe { zeroed() };
-    entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
-    let mut more = unsafe { Module32FirstW(snapshot.raw(), &mut entry) } != 0;
-    while more {
-        if parse::wide_text(&entry.szModule).eq_ignore_ascii_case(name) {
-            return true;
-        }
-        more = unsafe { Module32NextW(snapshot.raw(), &mut entry) } != 0;
-    }
-    false
 }

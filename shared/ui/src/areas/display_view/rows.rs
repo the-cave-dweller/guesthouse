@@ -188,10 +188,19 @@ pub(crate) fn note_row<A: Clone>(
     explain: &Explain,
     press: impl Fn(A) -> UiAction,
 ) -> Div {
-    let buttons = buttons(cx, &vm.id, &vm.buttons, press);
+    let end = (!vm.buttons.is_empty()).then(|| buttons(cx, &vm.id, &vm.buttons, press).into_any_element());
+    note_with_controls(cx, vm, explain, end)
+}
+
+/// Share the explanation and copyable text when the buttons have a companion control.
+pub(crate) fn note_with_controls<A>(
+    cx: &PageCx,
+    vm: &NoteVm<A>,
+    explain: &Explain,
+    end: Option<AnyElement>,
+) -> Div {
     let open = explain.open == Some(vm.id.as_str());
     let below = vm.block.as_ref().filter(|_| open).map(|text| block(cx, &vm.id, text).into_any_element());
-    let end = (!vm.buttons.is_empty()).then(|| buttons.into_any_element());
     let text = RowText { id: &vm.id, title: &vm.title, subtitle: &vm.subtitle, info: &vm.info };
     row(cx, text, explain, end, below)
 }

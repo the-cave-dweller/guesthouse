@@ -13,7 +13,7 @@ use crate::processes::running_machine;
 use crate::slots;
 use guesthouse_daemon::slot::Slot;
 use guesthouse_plugins_core::{
-    AppPlugins, AskAgain, Capability, Entry, Listing, MachinePlugins, Run, Scope, SettingValue,
+    AppPlugins, AskAgain, Capability, Entry, GuestSystem, Listing, MachinePlugins, Run, Scope, SettingValue,
     folder_sha256, sentences, settings_now,
 };
 use std::collections::BTreeMap;
@@ -54,6 +54,36 @@ impl OnMachine {
     }
 }
 
+/// Match the guest itself. The Linux host and the machine's display name do
+/// not decide where a companion belongs.
+pub fn guest_system(machine: &Machine) -> GuestSystem {
+    match machine.kind {
+        Kind::Windows => GuestSystem::Windows,
+        Kind::Linux => GuestSystem::Linux,
+        Kind::Plain if machine.macos() => GuestSystem::Macos,
+        Kind::Plain if machine.android() => GuestSystem::Android,
+        Kind::Plain if machine.own_linux_gpu() => GuestSystem::Linux,
+        Kind::Plain => GuestSystem::Plain,
+    }
+}
+
+pub(super) fn matches_system(manifest: &guesthouse_plugins_core::Manifest, machine: &Machine) -> bool {
+    let target = manifest.guest_system();
+    target == GuestSystem::Any || target == guest_system(machine)
+}
+
+/// Both front ends and the running host check the target. An approval copied
+/// from a different kind of machine must not make its companion start here.
+pub fn check_plugin_target(manifest: &guesthouse_plugins_core::Manifest, machine: &Machine) -> Result<()> {
+    if !matches_system(manifest, machine) {
+        return Err(Failure(format!(
+            "Plugin target: {}. Select a matching machine.",
+            manifest.guest_system().label()
+        )));
+    }
+    Ok(())
+}
+
 /// Each plugin of the listing, as it stands on this machine.
 pub fn on_machine(context: &Context, machine: &Machine, listing: &Listing) -> Vec<OnMachine> {
     let record = MachinePlugins::read(&machine.folder(context));
@@ -63,7 +93,12 @@ pub fn on_machine(context: &Context, machine: &Machine, listing: &Listing) -> Ve
         .iter()
         .map(|entry| {
             let agreed = record.plugins.get(&entry.manifest.id);
-            let mut unfit = entry.manifest.fits_guesthouse(VERSION).err().map(|failure| failure.0);
+            let mut unfit = entry
+                .manifest
+                .fits_guesthouse(VERSION)
+                .err()
+                .map(|failure| failure.0)
+                .or_else(|| check_plugin_target(&entry.manifest, machine).err().map(|failure| failure.0));
             let sha256 = match folder_sha256(&entry.folder) {
                 Ok(sha256) => Some(sha256),
                 Err(failure) => {
@@ -193,14 +228,28 @@ pub fn runnable(context: &Context, machine: &Machine) -> Vec<Runnable> {
 
 /// Every plugin the machine has on and agreed to as it is, by the files as they are.
 pub fn agreed_as_is(context: &Context, machine: &Machine) -> Vec<Runnable> {
+    agreed_matching(context, machine, |_| true)
+}
+
+pub(super) fn agreed_matching(
+    context: &Context,
+    machine: &Machine,
+    wanted: impl Fn(&guesthouse_plugins_core::Manifest) -> bool,
+) -> Vec<Runnable> {
     let record = MachinePlugins::read(&machine.folder(context));
+    if !record.plugins.values().any(|plugin| plugin.enabled) {
+        return Vec::new();
+    }
     let app = AppPlugins::read(&context.paths.plugin_settings());
     let listing = listing(context);
     let mut found = Vec::new();
     for (id, agreed) in record.plugins.iter().filter(|(_, agreed)| agreed.enabled) {
         let Some(entry) = listing.find(id) else { continue };
         let manifest = &entry.manifest;
-        if manifest.fits_guesthouse(VERSION).is_err() {
+        if !wanted(manifest)
+            || manifest.fits_guesthouse(VERSION).is_err()
+            || check_plugin_target(manifest, machine).is_err()
+        {
             continue;
         }
         let Ok(sha256) = folder_sha256(&entry.folder) else { continue };
@@ -248,6 +297,7 @@ pub fn enable(context: &Context, machine: &Machine, id: &str, agreed: Option<&st
         return Err(Failure(format!("There is no plugin called {id}.")));
     };
     entry.manifest.fits_guesthouse(VERSION)?;
+    check_plugin_target(&entry.manifest, machine)?;
     let sha256 = folder_sha256(&entry.folder)?;
     let folder = machine.folder(context);
     let mut record = MachinePlugins::read(&folder);
@@ -295,12 +345,16 @@ pub fn set_setting(
     let Some(entry) = listing.find(id) else {
         return Err(Failure(format!("There is no plugin called {id}.")));
     };
+    check_plugin_target(&entry.manifest, machine)?;
     let name = &entry.manifest.name;
     let Some(setting) = entry.manifest.setting(key) else {
         let key = guesthouse_basics::text::shown(key, false);
         return Err(Failure(format!("{name} has no setting called {key}.")));
     };
     let value = setting.value_from_text(text)?;
+    if entry.manifest.nvidia_gpu_pv.is_some() && key == guesthouse_plugins_core::NVIDIA_ADAPTER {
+        super::nvidia::check_address(context, machine, text)?;
+    }
     match setting.scope {
         Scope::Machine => {
             let folder = machine.folder(context);

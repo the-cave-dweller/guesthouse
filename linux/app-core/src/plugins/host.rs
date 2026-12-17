@@ -9,10 +9,14 @@
 //! the host does for a plugin that asks, on the machine, its CPUs, its USB devices and its screen, is
 //! `requests.rs`.
 
+#[path = "media.rs"]
+mod media;
 #[path = "memory.rs"]
 mod memory;
 #[path = "requests.rs"]
 mod requests;
+#[path = "scheduling.rs"]
+mod scheduling;
 #[path = "serve.rs"]
 mod serve;
 
@@ -47,6 +51,9 @@ pub(super) struct Link {
     /// It was handed the machine's mirror, which one plugin holds at a time, for as long as its link
     /// lasts.
     pub watches_screen: bool,
+    // Removing the link restores its pending kernel changes on every exit path.
+    scheduling: scheduling::Leases,
+    media: media::Leases,
 }
 
 /// One plugin, as the host serves it.
@@ -95,6 +102,7 @@ pub struct Host<'a> {
     /// The plugins were told the machine stopped, which they are told once.
     told_stopped: bool,
     memory: memory::Control,
+    media: media::Devices,
 }
 
 impl<'a> Host<'a> {
@@ -113,6 +121,7 @@ impl<'a> Host<'a> {
             written: None,
             told_stopped: false,
             memory: memory::Control::default(),
+            media: Default::default(),
         };
         // The program made it with its pid file. Only this user may open it, and it holds the sockets.
         let _ = crate::context::make_private_folder(&host.notes.join(super::FOLDER));
@@ -165,6 +174,7 @@ impl<'a> Host<'a> {
             self.look_again();
             self.check_memory(now, false);
         }
+        self.reap_media(now, false);
         self.write();
         !self.look.as_ref().is_some_and(Look::off)
     }
@@ -419,6 +429,7 @@ impl<'a> Host<'a> {
         for served in self.plugins.values_mut() {
             close(served);
         }
+        self.reap_media(self.context.clock.now(), true);
         let mut programs: Vec<&mut Companion> =
             self.plugins.values_mut().filter_map(|served| served.companion.as_mut()).collect();
         end_all(&mut programs);

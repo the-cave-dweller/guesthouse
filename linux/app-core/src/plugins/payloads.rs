@@ -68,6 +68,9 @@ pub struct PlannedPayload {
 
 /// Each plugin the machine has on and was granted `guest-install` for, with a Windows payload.
 pub fn planned_payloads(context: &Context, machine: &Machine) -> Vec<PlannedPayload> {
+    if machine.kind != crate::machine::Kind::Windows {
+        return Vec::new();
+    }
     let record = MachinePlugins::read(&machine.folder(context));
     let listing = listing(context);
     let agreed: BTreeSet<String> = agreed_as_is(context, machine)

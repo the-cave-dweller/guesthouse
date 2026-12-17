@@ -233,7 +233,10 @@ pub fn status_looking(
         }
         found.card_note = match machine.windows_maker() {
             Some(maker @ (GpuMaker::Amd | GpuMaker::Intel)) => card_note(context, maker, &machine.amd_gpu),
-            Some(GpuMaker::Nvidia) => nvidia_card_note(context, &machine.amd_gpu).unwrap_or_default(),
+            Some(GpuMaker::Nvidia) => {
+                let active = crate::plugins::running_nvidia_card(context, machine);
+                nvidia_card_note(context, active.as_deref().unwrap_or(&machine.amd_gpu)).unwrap_or_default()
+            }
             None => card_in_use_note(context).unwrap_or_default(),
         };
         if found.state == State::Running {

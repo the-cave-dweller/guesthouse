@@ -10,6 +10,7 @@ import tempfile
 import uuid
 
 from plasma import APP, atomic, desktop_env, invoke
+from visibility import tr
 
 KEY = 0x15000000  # Meta + Ctrl + Escape
 NATIVE = ["kwin", "Kill Window", "", ""]
@@ -36,13 +37,31 @@ def inspect_script(identifier, destination, nonce):
 
 def selected_app(cells, desktop, caption):
     from monitor import applications
-    # All guest windows share one Linux viewer PID. A caption can also
-    # match several guest processes, in which case there is no safe choice.
-    pids = {c["pid"] for c in cells if c.get("popup") is False and c.get("desktop") == desktop
-            and c.get("title") == caption}
-    if len(pids) != 1:
+    # Ending a process is only appropriate for a single unambiguous application
+    # window. An Explorer dialog and its folder may share the shell's PID.
+    matches = [c for c in cells if c.get("popup") is False and c.get("desktop") == desktop
+               and c.get("title") == caption]
+    if len(matches) != 1:
         return None
-    return next((r for r in applications(cells).values() if r["pid"] in pids and r["canEnd"]), None)
+    cell = matches[0]
+    return next((r for r in applications(cells).values() if r["pid"] == cell["pid"]
+                 and r["canEnd"] and r["windows"] == [cell["id"]]), None)
+
+
+def close_script(identifier, pid, desktop):
+    # Recheck the compositor's exact surface at dispatch time. The viewer
+    # routes xdg_toplevel.close to its current guest HWND even for duplicate titles.
+    uid = "{" + str(uuid.UUID(str(identifier))) + "}"
+    if type(pid) is not int or pid <= 1:
+        raise ValueError("Invalid viewer")
+    return """for (const w of workspace.windowList()) {
+    if (String(w.internalId) === "%s" && w.pid === %d && String(w.resourceClass) === %s &&
+        (w.normalWindow || w.dialog) && !w.specialWindow && w.closeable) {
+        w.closeWindow();
+        break;
+    }
+}
+""" % (uid, pid, json.dumps(desktop))
 
 
 def end_x11(pid, desktop, caption):
@@ -66,7 +85,7 @@ def end_x11(pid, desktop, caption):
         d.sync()
 
 
-def end_selected(machine, kwin, uid, pid, kind, desktop, caption):
+def end_selected(machine, kwin, uid, pid, kind, desktop, caption, bus=None):
     if pid <= 1 or pid in (os.getpid(), os.getppid()):
         raise ValueError("Not an application")
     proc = Path("/proc") / str(pid)
@@ -85,9 +104,15 @@ def end_selected(machine, kwin, uid, pid, kind, desktop, caption):
                 raise ValueError("Not this machine's app viewer")
             cells = json.loads(subprocess.check_output([APP, machine, "targets"], timeout=5))
             row = selected_app(cells, desktop, caption)
-            if not row:
-                raise ValueError("Protected or ambiguous Windows application")
-            invoke(machine, "end", row)
+            if row:
+                invoke(machine, "end", row)
+            elif (bus is not None and kind == "KWin::XdgToplevelWindow"
+                  and current.get("resourceName") == "guesthouse-screen"
+                  and any(c.get("popup") is False and c.get("desktop") == desktop
+                          and c.get("title") == caption for c in cells)):
+                run_script(bus, close_script(uid, pid, desktop))
+            else:
+                raise ValueError("Windows selection changed")
             return
         if (exe.name.startswith(("guesthouse", "qemu-", "kwin", "plasmashell", "Xwayland", "systemd"))
                 or desktop.startswith("guesthouse-") or current.get("resourceName") == "guesthouse-screen"):
@@ -117,12 +142,12 @@ def inspection_receiver(bus, selection):
     return Receiver(bus, "/Selection")
 
 
-def inspect_selected(bus, identifier, nonce):
+def run_script(bus, source):
     import dbus
     scripting = dbus.Interface(bus.get_object(KWIN, "/Scripting"), "org.kde.kwin.Scripting")
     with tempfile.TemporaryDirectory(dir=desktop_env()["XDG_RUNTIME_DIR"]) as folder:
         path = Path(folder) / "selected.js"
-        path.write_text(inspect_script(identifier, bus.get_unique_name(), nonce))
+        path.write_text(source)
         # Some KWin releases reuse an occupied index after another script is unloaded.
         # Only run a new object path, and unload only our temporary script names.
         inspect = dbus.Interface(bus.get_object(KWIN, "/Scripting"), "org.freedesktop.DBus.Introspectable")
@@ -172,7 +197,7 @@ class Selection:
         self.picking = False
         if self.enabled and window.get("uuid"):
             self.pending = (uuid.uuid4().hex, str(window["uuid"]))
-            inspect_selected(self.bus, self.pending[1], self.pending[0])
+            run_script(self.bus, inspect_script(self.pending[1], self.bus.get_unique_name(), self.pending[0]))
 
     def enable(self, active):
         import dbus.service
@@ -240,7 +265,8 @@ class Selection:
             try:
                 end_selected(self.machine, dbus.Interface(self.bus.get_object(KWIN, "/KWin"), KWIN), *target)
             except Exception:
-                message = "Could not safely identify or end that application."
+                message = tr("No se pudo verificar o cerrar la ventana seleccionada.",
+                             "Could not verify or close the selected window.")
                 subprocess.Popen(["kdialog", "--passivepopup", message, "4"], env=desktop_env())
 
     def stop(self):

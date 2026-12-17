@@ -13,12 +13,20 @@ pub fn listing(context: &Context) -> Listing {
     guesthouse_plugins_core::list(&context.paths.shipped_plugins(), &context.paths.your_plugins())
 }
 
+/// Select before computing hashes, settings and row indices. The UI and CLI
+/// pair each entry with the state at the same index. Installation restrictions
+/// still appear as an explanation on the correct system.
+pub fn listing_for(context: &Context, machine: &crate::machine::Machine) -> Listing {
+    let mut shelf = listing(context);
+    shelf.entries.retain(|entry| super::machine::matches_system(&entry.manifest, machine));
+    shelf
+}
+
 /// Adds the plugin in `from` to the user's plugins, in place of an earlier copy. A machine that agreed
 /// to the earlier copy asks again before it runs this one, as its files are not the ones agreed to.
 pub fn install(context: &Context, from: &Path) -> Result<Entry> {
     if from.is_file() {
         let package = guesthouse_plugins_core::archive::open(from)?;
-        package.manifest.fits_guesthouse(env!("CARGO_PKG_VERSION"))?;
         return Ok(guesthouse_plugins_core::install(package.folder(), &context.paths.your_plugins())?);
     }
     Ok(guesthouse_plugins_core::install(from, &context.paths.your_plugins())?)
@@ -48,13 +56,39 @@ pub fn remove(context: &Context, id: &str) -> Result<Entry> {
             take_out_now(context, &machine, id);
         }
     }
+    // App settings and data live outside the package. Removing code revokes
+    // consent but only a separate, explicit reset forgets preferences.
+    guesthouse_plugins_core::remove(&context.paths.your_plugins(), id)?;
+    Ok(entry)
+}
+
+/// Restore manifest defaults without changing grants, installation or other
+/// machines' private choices. Companions can undo external settings at sign-in.
+pub fn restore_settings(context: &Context, machine: &crate::machine::Machine, id: &str) -> Result<()> {
+    let entries = listing_for(context, machine);
+    let Some(entry) = entries.find(id) else {
+        return Err(Failure(format!("There is no plugin called {id}.")));
+    };
+    let id = &entry.manifest.id;
+    let folder = machine.folder(context);
+    let mut record = MachinePlugins::read(&folder);
+    record.saved_settings.remove(id);
+    if let Some(current) = record.plugins.get_mut(id) {
+        current.settings.clear();
+    }
+    record.write(&folder)?;
     let file = context.paths.plugin_settings();
     let mut app = AppPlugins::read(&file);
     if app.settings.remove(id).is_some() {
         app.write(&file)?;
     }
-    guesthouse_plugins_core::remove(&context.paths.your_plugins(), id)?;
-    Ok(entry)
+    let state = context.paths.plugin_data(id);
+    if state.is_dir() {
+        // Never recursively delete a companion's state. It may include
+        // mounted folders, original Windows settings and recovery journals.
+        guesthouse_basics::json_file::write_json(&state.join(format!("{}.reset.json", machine.id)), &true)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -77,13 +111,36 @@ mod tests {
         fs::create_dir_all(machine.folder(&context)).unwrap();
         machine.save(&context).unwrap();
         let mut record = MachinePlugins::default();
+        use guesthouse_plugins_core::SettingValue;
         record.agree(&entry.manifest, "0");
+        let answer = SettingValue::Toggle(true);
+        record.plugins.get_mut("watcher").unwrap().settings.insert("sound".into(), answer.clone());
+        let mut app = AppPlugins::default();
+        app.settings.entry("watcher".into()).or_default().insert("shared".into(), answer.clone());
+        app.write(&context.paths.plugin_settings()).unwrap();
+        let state = context.paths.plugin_data("watcher");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("personal"), b"keep").unwrap();
         record.write(&machine.folder(&context)).unwrap();
         assert_eq!(listing(&context).entries.len(), 1);
         remove(&context, "watcher").unwrap();
         assert!(MachinePlugins::read(&machine.folder(&context)).plugins.is_empty());
         assert!(listing(&context).entries.is_empty());
         assert_eq!(remove(&context, "watcher").unwrap_err().0, "There is no plugin called watcher.");
+        assert_eq!(
+            MachinePlugins::read(&machine.folder(&context)).saved_settings["watcher"]["sound"],
+            answer
+        );
+        assert_eq!(AppPlugins::read(&context.paths.plugin_settings()).settings["watcher"]["shared"], answer);
+        fs::write(&download, EXTERNAL.replace("Watcher", "Renamed")).unwrap();
+        let renamed = install(&context, download.parent().unwrap()).unwrap();
+        assert_eq!(renamed.manifest.name, "Renamed");
+        restore_settings(&context, &machine, "watcher").unwrap();
+        assert!(MachinePlugins::read(&machine.folder(&context)).saved_settings.is_empty());
+        assert!(AppPlugins::read(&context.paths.plugin_settings()).settings.is_empty());
+        assert!(state.join("win.reset.json").is_file());
+        assert_eq!(fs::read(state.join("personal")).unwrap(), b"keep");
+        remove(&context, "watcher").unwrap();
         fs::create_dir_all(context.paths.shipped_plugins().join("watcher")).unwrap();
         fs::write(context.paths.shipped_plugins().join("watcher/plugin.toml"), EXTERNAL).unwrap();
         let error = remove(&context, "watcher").unwrap_err();

@@ -5,37 +5,67 @@ use super::native::*;
 use super::place::{thumbnail_properties, update_thumbnail};
 use super::scan::{register_thumbnail, unregister_thumbnail};
 use super::state::*;
+use crate::viewer::popup_edges::{lum, margins_of, menu_radius};
 use windows_sys::Win32::Graphics::Dwm::DWM_THUMBNAIL_PROPERTIES;
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
 };
 
+// Intersect in the owner's coordinates before translating the source.
+// Clamping just the destination would move the sprite at the screen edge.
+pub(super) fn owner_crop(c: &Cell, u: &Cell) -> Option<(Rect, Rect)> {
+    let bx = 0.max(c.frame.l - c.win.l);
+    let by = 0.max(c.frame.t - c.win.t);
+    let l = u.x + c.frame.l - u.frame.l;
+    let t = u.y + c.frame.t - u.frame.t;
+    let d = Rect {
+        l: l.max(u.x),
+        t: t.max(u.y),
+        r: (l + c.src_w - bx).min(u.x + u.cell_w),
+        b: (t + c.src_h - by).min(u.y + u.cell_h),
+    };
+    if d.r <= d.l || d.b <= d.t {
+        return None;
+    }
+    let x = bx + d.l - l;
+    let y = by + d.t - t;
+    Some((d, Rect { l: x, t: y, r: x + (d.r - d.l), b: y + (d.b - d.t) }))
+}
+
+// Keep the blank-surface guard. Sample independent menus at frame
+// intervals so two matching margins need not cost another 100 ms.
+// Only the complete, separately packed picture can be measured this way.
+// Asking an interactive app to paint synchronously blocks input while its
+// menu is opening and can return an empty surface on GPU-backed widgets.
+pub(super) fn independent_capture(c: &Cell) -> bool {
+    c.independent_popup
+        && c.placed
+        && !c.hidden
+        && !c.on_site
+        && !c.overflow
+        && c.cell_w == c.src_w
+        && c.cell_h == c.src_h
+}
+
+pub(super) fn has_detail(pixels: &[u32]) -> bool {
+    let Some(first) = pixels.first() else { return false };
+    pixels.iter().step_by(13).any(|p| {
+        [0, 8, 16].into_iter().any(|shift| ((first >> shift) & 255u32).abs_diff((p >> shift) & 255u32) > 12)
+    })
+}
+
+pub(super) fn retry_insets(c: &mut Cell, now: i64) -> bool {
+    c.in_tries += 1;
+    let (limit, delay) = if c.independent_popup { (5, 16) } else { (INSET_TRIES_MAX, INSET_RETRY_MS) };
+    if c.in_tries >= limit {
+        return false;
+    }
+    c.in_at = now + delay;
+    true
+}
+
 // ================================================================ Popup margins
-// A menu of a WinUI program lives in a window that is larger than the menu: around it is room for its shadow, which the
-// window leaves clear and DWM's thumbnail shows as a dark band. Windows reports no rectangle for the menu alone, so the
-// picture the overlay shows of the popup is read from the screen, and the margin is where its edge is: the shadow is
-// dark and smooth, the menu begins at a step. A window whose outer pixels are not dark has no margin.
-pub fn lum(px: u32) -> i32 {
-    let px = px as i32;
-    ((px >> 16) & 255) * 3 / 10 + ((px >> 8) & 255) * 6 / 10 + (px & 255) / 10
-}
-
-// The distance from one end of a line of pixels to where the menu starts, or -1 if the line says nothing.
-pub fn edge_margin(line: &[u32]) -> i32 {
-    let first = lum(line[0]);
-    if first > SHADOW_MAX_LUM {
-        return 0;
-    }
-    let limit = (line.len() / 2).min(INSET_MAX + 1);
-    for (i, &px) in line.iter().enumerate().take(limit).skip(1) {
-        if (lum(px) - first).abs() > STEP_LUM {
-            return i as i32;
-        }
-    }
-    -1
-}
-
 // Whether a popup's picture, read over the overlay's dark, is a light one: its middle row and column inside its margins.
 pub fn reads_light(px: &[u32], w: i32, h: i32, l: i32, t: i32, r: i32, b: i32) -> bool {
     let (mut sum, mut n) = (0i64, 0i64);
@@ -53,17 +83,6 @@ pub fn reads_light(px: &[u32], w: i32, h: i32, l: i32, t: i32, r: i32, b: i32) -
 /// Whether a picture is all black, looked at every 37th pixel.
 pub fn is_blank(px: &[u32]) -> bool {
     px.iter().step_by(37).all(|&pixel| (pixel & 0xFF_FFFF) == 0)
-}
-
-/// The margins a picture of w x h says on each side, from its middle row and column: (l, t, r, b), each -1 where it says nothing.
-pub fn margins_of(px: &[u32], w: i32, h: i32) -> (i32, i32, i32, i32) {
-    let (wu, hu) = (w as usize, h as usize);
-    let (mid, cmid) = (hu / 2, wu / 2);
-    let row: Vec<u32> = px[mid * wu..mid * wu + wu].to_vec();
-    let rrow: Vec<u32> = row.iter().rev().copied().collect();
-    let col: Vec<u32> = (0..hu).map(|y| px[y * wu + cmid]).collect();
-    let rcol: Vec<u32> = col.iter().rev().copied().collect();
-    (edge_margin(&row), edge_margin(&col), edge_margin(&rrow), edge_margin(&rcol))
 }
 
 /// A bitmap's 32-bit pixels, from the top row down.
@@ -131,7 +150,7 @@ fn print_popup(c: &Cell, w: i32, h: i32) -> Option<Vec<u32>> {
     }
 }
 
-fn capture_overlay(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u32>> {
+pub(super) fn capture_overlay(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u32>> {
     // SAFETY: as above.
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -172,34 +191,14 @@ impl Helper {
     pub fn preview(&mut self, h: Hwnd) {
         let c = &self.cells[h];
         let meanwhile = if c.in_done { now() < c.pre_until } else { !c.on_site };
-        let mut d = Rect::default();
-        let mut s = Rect::default();
-        let mut want = c.popup && c.active && c.placed && meanwhile;
-        if want {
-            match self.site_cell(h) {
-                None => want = false,
-                Some(under) => {
-                    let u = &self.cells[under];
-                    let bx = 0.max(c.frame.l - c.win.l);
-                    let by = 0.max(c.frame.t - c.win.t);
-                    let l = u.x + c.frame.l - u.frame.l;
-                    let t = u.y + c.frame.t - u.frame.t;
-                    d.l = l.max(u.x);
-                    d.t = t.max(u.y);
-                    d.r = (l + c.src_w - bx).min(u.x + u.cell_w);
-                    d.b = (t + c.src_h - by).min(u.y + u.cell_h);
-                    s.l = bx + d.l - l;
-                    s.t = by + d.t - t;
-                    s.r = s.l + d.r - d.l;
-                    s.b = s.t + d.b - d.t;
-                    want = d.r > d.l && d.b > d.t;
-                }
-            }
-        }
-        if !want {
+        let crop = (c.popup && !c.live_value && !c.separate_popup() && c.active && c.placed && meanwhile)
+            .then(|| self.site_cell(h))
+            .flatten()
+            .and_then(|under| owner_crop(c, &self.cells[under]));
+        let Some((d, s)) = crop else {
             self.drop_preview(h);
             return;
-        }
+        };
         if self.cells[h].pre == 0 {
             match register_thumbnail(self.hwnd, self.cells[h].src) {
                 Some(pre) => self.cells[h].pre = pre,
@@ -249,25 +248,50 @@ impl Helper {
                 || !c.placed
                 || c.thumb == 0
                 || c.thumb_dirty
+                || c.player_placeholder()
+                || (c.independent_popup && c.hidden)
                 || now < c.in_at
             {
                 continue;
             }
             let (w, height) = (c.src_w, c.src_h);
             let sized = (8..=4096).contains(&w) && (8..=4096).contains(&height);
-            let mut px = if sized { print_popup(c, w, height) } else { None };
-            if px.is_none() && sized && !c.on_site {
-                px = capture_overlay(self.vx + c.x, self.vy + c.y, w, height);
+            let independent = sized && independent_capture(c);
+            let mut px = if independent {
+                capture_overlay(self.vx + c.x, self.vy + c.y, w, height)
+            } else if sized {
+                print_popup(c, w, height)
+            } else {
+                None
+            };
+            // Some composited popups print their background without the
+            // shadow. Only a separately packed, complete thumbnail has
+            // a known backing. Never sample the parent or a neighbour.
+            let mut measured = px.as_deref().map(|picture| margins_of(picture, w, height));
+            if sized
+                && !independent
+                && !c.on_site
+                && w == c.cell_w
+                && height == c.cell_h
+                && measured.is_none_or(|(l, t, r, b)| {
+                    [l, t, r, b].iter().all(|&n| n <= 0) || [l, t, r, b].contains(&-1)
+                })
+                && let Some(image) = capture_overlay(self.vx + c.x, self.vy + c.y, w, height)
+            {
+                let edges @ (l, t, r, b) = margins_of(&image, w, height);
+                let confirmed = [l, t, r, b].iter().filter(|&&n| n > 0).count() >= 3;
+                if px.is_none() || confirmed {
+                    px = Some(image);
+                    measured = Some(edges);
+                }
             }
             let unread = px.is_none();
-            let blank = px.as_deref().is_none_or(is_blank);
+            let blank = px
+                .as_deref()
+                .is_none_or(|image| if independent { !has_detail(image) } else { is_blank(image) });
             let c = &mut self.cells[h];
-            if blank && c.clear_wait == 0 {
-                c.in_tries += 1;
-                if c.in_tries < INSET_TRIES_MAX {
-                    c.in_at = now + INSET_RETRY_MS;
-                    continue;
-                }
+            if blank && c.clear_wait == 0 && retry_insets(c, now) {
+                continue;
             }
             // A popup whose picture was read and still has nothing in it shows nothing. File Explorer keeps such a window over
             // its right-click menu, as room for a row of buttons that a click on no file does not have: shown, it covered the
@@ -279,7 +303,9 @@ impl Helper {
                 } else {
                     (c.clear_wait * 2).min(CLEAR_RETRY_MAX_MS)
                 };
-                c.in_at = now + c.clear_wait;
+                // A late first GPU frame should not inherit the exponential
+                // backoff of a permanently empty decoration.
+                c.in_at = now + if independent && c.clear_wait == CLEAR_RETRY_MS { 48 } else { c.clear_wait };
                 continue;
             }
             // something is in it now: read as a popup that just came
@@ -289,8 +315,7 @@ impl Helper {
                 c.have_cand = false;
             }
             let (mut l, mut t, mut r, mut b) = (0, 0, 0, 0);
-            if let Some(px) = px.as_deref().filter(|_| !blank) {
-                let (ml, mt, mr, mb) = margins_of(px, w, height);
+            if let Some((ml, mt, mr, mb)) = measured.filter(|_| !blank) {
                 let all = ml >= 0 && mr >= 0 && mt >= 0 && mb >= 0;
                 // A WinUI menu opens with an animation, and its picture is not the final one until that is over. Two readings
                 // of the same margins, a beat apart, are taken as the real ones; a menu that never settles is shown whole.
@@ -300,21 +325,20 @@ impl Helper {
                     && c.cand_t == mt
                     && c.cand_r == mr
                     && c.cand_b == mb;
-                if !same {
-                    c.in_tries += 1;
-                    if c.in_tries < INSET_TRIES_MAX {
-                        if all {
-                            c.have_cand = true;
-                            c.cand_l = ml;
-                            c.cand_t = mt;
-                            c.cand_r = mr;
-                            c.cand_b = mb;
-                        } else {
-                            c.have_cand = false;
-                        }
-                        c.in_at = now + INSET_RETRY_MS;
-                        continue;
+                // A separately packed, detailed WinUI surface with no
+                // margins needs no second crop. Never accept empty pixels.
+                let flush = independent && c.command_surface() && (ml, mt, mr, mb) == (0, 0, 0, 0);
+                if !same && !flush && retry_insets(c, now) {
+                    if all {
+                        c.have_cand = true;
+                        c.cand_l = ml;
+                        c.cand_t = mt;
+                        c.cand_r = mr;
+                        c.cand_b = mb;
+                    } else {
+                        c.have_cand = false;
                     }
+                    continue;
                 }
                 if same {
                     l = ml;
@@ -329,6 +353,10 @@ impl Helper {
                 r = 0;
                 b = 0;
             }
+            c.menu_radius = px
+                .as_deref()
+                .filter(|_| l > 0 && r > 0)
+                .map_or(0, |image| menu_radius(image, w, height, (l, t, r, b)));
             c.in_l = l;
             c.in_t = t;
             c.in_r = r;
@@ -421,7 +449,15 @@ impl Helper {
                 depth += 1;
             }
             let mut parent = 0;
-            if root != 0 {
+            if c.host_file_preview()
+                && c.shell_source != 0
+                && self
+                    .cells
+                    .get(c.shell_source)
+                    .is_some_and(|p| p.active && !p.popup && !p.iconic && p.pid == c.pid)
+            {
+                parent = c.shell_source;
+            } else if root != 0 {
                 parent = root;
             } else {
                 let mut best = 0i64;
@@ -430,7 +466,8 @@ impl Helper {
                     if b.src == c.src || !b.active || b.popup || b.iconic {
                         continue;
                     }
-                    if c.stray && b.pid != c.pid && b.app_pid != c.pid {
+                    let same_app = c.pid != 0 && (b.pid == c.pid || b.app_pid == c.pid);
+                    if c.stray && !same_app {
                         continue;
                     }
                     let ix = i64::from(c.frame.r.min(b.frame.r)) - i64::from(c.frame.l.max(b.frame.l));
@@ -438,7 +475,7 @@ impl Helper {
                     if ix <= 0 || iy <= 0 {
                         continue;
                     }
-                    let score = ix * iy + if b.pid == c.pid { 1i64 << 40 } else { 0 };
+                    let score = ix * iy + if same_app { 1i64 << 40 } else { 0 };
                     if score > best || (score == best && b.z < self.z_of(best_h)) {
                         best = score;
                         best_h = b.src;
@@ -451,7 +488,13 @@ impl Helper {
             self.cells[h].parent = parent;
             if parent != 0 {
                 let pf = match self.cells.get(parent) {
-                    Some(pc) if !pc.iconic => Some(pc.frame),
+                    Some(pc) if !pc.iconic => {
+                        // The parent surface begins at its visible edge, too.
+                        let mut frame = pc.frame;
+                        frame.l += pc.in_l;
+                        frame.t += pc.in_t;
+                        Some(frame)
+                    }
                     _ => frame_or_rect(parent),
                 };
                 let Some(pf) = pf else { continue };
@@ -466,4 +509,40 @@ impl Helper {
     fn z_of(&self, h: Hwnd) -> i32 {
         self.cells.get(h).map_or(i32::MAX, |c| c.z)
     }
+}
+
+#[test]
+fn a_hosted_popup_prefers_the_frame_over_a_larger_unrelated_overlap() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicIsize},
+    };
+    let shared = Arc::new(Shared {
+        key: String::new(),
+        links: Mutex::new(Links::default()),
+        host_maximizes: AtomicBool::new(false),
+        unauthenticated: AtomicI32::new(0),
+        window: AtomicIsize::new(0),
+        jobs: Mutex::new(None),
+    });
+    let mut helper = Helper::new(shared, String::new(), 1);
+    let frame = Rect { l: 0, t: 0, r: 250, b: 200 };
+    for (src, pid, app_pid, popup, r) in
+        [(1, 11, 77, false, 30), (2, 12, 12, false, 250), (3, 77, 77, true, 250)]
+    {
+        helper.cells.insert(Cell {
+            src,
+            pid,
+            app_pid,
+            popup,
+            active: true,
+            frame: Rect { r, ..frame },
+            ..Cell::default()
+        });
+    }
+    helper.compute_parents();
+    assert_eq!(helper.cells[3].parent, 1);
+    helper.cells[1].app_pid = 0;
+    helper.compute_parents();
+    assert_eq!(helper.cells[3].parent, 2);
 }

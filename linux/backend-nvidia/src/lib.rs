@@ -161,6 +161,8 @@ pub struct NvidiaBackend<R> {
     nodes: Vec<Node>,
     encode_sessions: EncodeSessions,
     facts: AdapterFacts,
+    subsystem: u32,
+    report_board_ids: bool,
     answers: AdapterAnswers,
     pub(crate) spaces: HashMap<SpaceId, AddressSpace>,
     next_space: u64,
@@ -195,6 +197,11 @@ pub struct NvidiaBackend<R> {
 }
 
 impl<R: Rm> NvidiaBackend<R> {
+    /// Use the selected card's physical subsystem for Windows hardware inventory this session.
+    pub fn report_board_ids(&mut self) {
+        self.report_board_ids = true;
+    }
+
     /// How long a graphics channel group may hold the GPU, for channels made from now on. 0 leaves
     /// the RM's own choice.
     pub fn set_graphics_timeslice(&mut self, micros: u64) {
@@ -292,6 +299,8 @@ impl<R: Rm> NvidiaBackend<R> {
             channel_classes: guest_channel_classes(guest, generation),
             nodes,
             encode_sessions: EncodeSessions::default(),
+            subsystem,
+            report_board_ids: false,
             facts: AdapterFacts {
                 card: pci_card,
                 name,
@@ -429,6 +438,16 @@ impl<R: Rm + OpenRm> Backend for NvidiaBackend<R> {
 
     fn facts(&self) -> &AdapterFacts {
         &self.facts
+    }
+
+    fn pci_subsystem(&self) -> Option<(u16, u16)> {
+        // RM returns the same PCI subsystem word used to select the board's INF section.
+        // The low half names the board vendor. A missing vendor means we have no board data.
+        let vendor = self.subsystem as u16;
+        if !self.report_board_ids || matches!(vendor, 0 | u16::MAX) {
+            return None;
+        }
+        Some((vendor, (self.subsystem >> 16) as u16))
     }
 
     fn allocate_video_memory(
@@ -802,6 +821,18 @@ mod tests {
 
     fn granted(private: &[u8]) -> u32 {
         u32::from_le_bytes(private[QUEUE_LIST_ENTRIES..QUEUE_LIST_ENTRIES + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_selected_boards_subsystem_comes_from_the_card() {
+        let mut backend = fake_guest::fake_backend(rm::fake::FakeRm::new());
+        assert_eq!(backend.pci_subsystem(), None);
+        backend.report_board_ids();
+        assert_eq!(backend.pci_subsystem(), Some((0x0001, 0x5555)));
+        for missing in [0, u32::MAX, 0x1234_0000] {
+            backend.subsystem = missing;
+            assert_eq!(backend.pci_subsystem(), None);
+        }
     }
 
     #[test]

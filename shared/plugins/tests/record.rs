@@ -112,3 +112,86 @@ fn a_capability_a_newer_build_granted_is_kept_and_grants_nothing_here() {
     assert_eq!(machine.asks_again(&manifest("echo"), "a"), None);
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn host_updates_keep_the_grant_but_package_changes_require_review() {
+    let folder = common::folder("scheduling");
+    let make = |caps: &str| {
+        Manifest::parse(&format!(
+        "api = 1\nid = \"worker\"\nname = \"Worker\"\nversion = \"1.0.0\"\nrun = \"bin/run\"\ncapabilities = [{caps}]\n"
+    )).unwrap()
+    };
+    let cpu = make("\"schedule-vcpus\"");
+    let both = make("\"schedule-vcpus\",\"schedule-io\"");
+    let mut record = MachinePlugins::default();
+    record.agree(&cpu, "same-package");
+    record.write(&folder).unwrap();
+    let mut after_update = MachinePlugins::read(&folder);
+    assert_eq!(after_update.asks_again(&cpu, "same-package"), None);
+    assert_eq!(after_update.asks_again(&cpu, "new-package"), Some(AskAgain::Changed));
+    assert_eq!(
+        after_update.asks_again(&both, "new-package"),
+        Some(AskAgain::AsksForMore(vec![Capability::ScheduleIo]))
+    );
+    after_update.take_off(&cpu);
+    assert_eq!(after_update.asks_again(&cpu, "same-package"), Some(AskAgain::NotAdded));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+// A self-roundtrip with today's writer and reader cannot detect a digest
+// format change. Start instead with an already installed v1 plugin and the
+// record written by the old host. No installer or new grant runs here.
+#[test]
+fn a_host_upgrade_recognises_the_same_v1_folder_and_saved_settings() {
+    use guesthouse_plugins_core::{folder_sha256, read_plugin};
+    let folder = common::folder("installed-v1");
+    let plugin = folder.join("echo");
+    fs::create_dir_all(plugin.join("bin")).unwrap();
+    fs::write(plugin.join("plugin.toml"), common::read("echo.plugin.toml").replace("\r\n", "\n")).unwrap();
+    fs::write(plugin.join("bin/echo"), "legacy host program\n").unwrap();
+    fs::write(
+        folder.join(MACHINE_FILE),
+        r#"{
+        "plugins": {"echo": {
+            "enabled": true, "version": "0.1.0",
+            "folder_sha256": "f31e0a9d61a89161dca93958153f015789bd13cbbf2a33028d12f7d1fb446e3f",
+            "granted": ["events", "guest-port"], "settings": {"greeting": "welcome back"}
+        }}
+    }"#,
+    )
+    .unwrap();
+    let old = MachinePlugins::read(&folder);
+    let manifest = read_plugin(&plugin).unwrap();
+    let digest = folder_sha256(&plugin).unwrap();
+    assert!(old.plugins["echo"].enabled);
+    assert_eq!(old.asks_again(&manifest, &digest), None);
+    assert_eq!(
+        settings_now(&manifest, &AppPlugins::default(), &old)["greeting"],
+        SettingValue::Text("welcome back".into())
+    );
+    assert_eq!(old.plugins["echo"].granted, ["events", "guest-port"]);
+    fs::write(plugin.join("bin/echo"), "different program\n").unwrap();
+    assert_eq!(old.asks_again(&manifest, &folder_sha256(&plugin).unwrap()), Some(AskAgain::Changed));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn uninstall_keeps_values_by_id_but_never_reuses_a_grant() {
+    let folder = common::folder("rename");
+    let mut full = manifest("full");
+    let mut machine = MachinePlugins::default();
+    machine.agree(&full, "old");
+    let key = "pads".to_owned();
+    let off = SettingValue::Text("off".into());
+    machine.plugins.get_mut(&full.id).unwrap().settings.insert(key.clone(), off.clone());
+    machine.take_off(&full);
+    machine.write(&folder).unwrap();
+    let mut restored = MachinePlugins::read(&folder);
+    full.name = "New display name".into();
+    assert_eq!(restored.asks_again(&full, "old"), Some(AskAgain::NotAdded));
+    assert_eq!(settings_now(&full, &AppPlugins::default(), &restored)[&key], off);
+    restored.agree(&full, "new");
+    assert_eq!(restored.plugins[&full.id].settings[&key], off);
+    assert!(restored.saved_settings.is_empty());
+    fs::remove_dir_all(folder).unwrap();
+}

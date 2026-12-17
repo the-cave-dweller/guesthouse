@@ -18,7 +18,19 @@ pub fn other_machines(context: &Context) -> Vec<Machine> {
     let others: Vec<_> =
         running_vms(context).into_iter().filter(|(slot, _)| *slot != own).map(|found| found.1).collect();
     let is_running = |machine: &Machine| others.iter().any(|qemu| qemu.runs(machine));
-    load_all(context).0.into_iter().filter(is_running).collect()
+    load_all(context)
+        .0
+        .into_iter()
+        .filter(is_running)
+        .map(|mut machine| {
+            // VRAM accounting needs each *running* VM's actual GPU, even if the
+            // user has chosen a different one for its next start.
+            if let Some(address) = crate::plugins::running_nvidia_card(context, &machine) {
+                machine.use_windows_card(crate::gpu_maker::GpuMaker::Nvidia, &address);
+            }
+            machine
+        })
+        .collect()
 }
 
 /// The TCP ports on this PC that belong to VMs, whichever slot a machine ends up in. The agent's and

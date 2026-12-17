@@ -7,6 +7,8 @@ use std::env;
 
 pub const AMD_CARD_VARIABLE: &str = "GUESTHOUSE_AMD_CARD";
 pub const INTEL_CARD_VARIABLE: &str = "GUESTHOUSE_INTEL_CARD";
+/// Opt in to the actual board metadata returned by the physical adapter query.
+pub const BOARD_IDS_VARIABLE: &str = "GUESTHOUSE_NVIDIA_BOARD_IDS";
 pub const NVIDIA_CARD_VARIABLE: &str = "GUESTHOUSE_NVIDIA_CARD";
 /// The PCI vendor and device numbers the guest's bus shows for its render device, as `1002:7ffe`.
 /// The app chooses them (its `gpu_identity`), and they differ from the card's own.

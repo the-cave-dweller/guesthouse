@@ -64,6 +64,40 @@ exec /usr/bin/sleep 20''')
                     host["viewer_for"]("test", "equivalent", "linux", native=native)
                 self.assertEqual(launch.call_args.kwargs["env"].get("GUESTHOUSE_PLASMA_SWITCHER"), expected)
 
+    def test_video_white_is_opt_in_for_the_plasma_viewer_only(self):
+        host = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/host"))
+        env = dict(GUESTHOUSE_PROGRAM=str(self.base), WAYLAND_DISPLAY="mock",
+                   GUESTHOUSE_PLASMA_VIDEO_WHITE="1")
+        cases = (("KDE", False, True, "1"), ("KDE", True, True, None),
+                 ("KDE", False, False, None), ("GNOME", False, True, None))
+        with patch.object(subprocess, "run") as check, patch.object(subprocess, "Popen") as launch:
+            check.return_value.stdout = b'{"app-windows":"on"}'
+            for desktop, native, enabled, expected in cases:
+                with patch.dict(os.environ, dict(env, XDG_CURRENT_DESKTOP=desktop), clear=True):
+                    host["viewer_for"]("test", "equivalent", "linux", native=native, video_white=enabled)
+                self.assertEqual(launch.call_args.kwargs["env"].get("GUESTHOUSE_PLASMA_VIDEO_WHITE"), expected)
+
+    def test_app_capture_yields_to_spatialhub_without_changing_screen_mode(self):
+        host = runpy.run_path(str(Path(__file__).resolve().parents[1] / "bin/host"))
+        allow = host["allow_capture"]
+        path = self.base / "plugins/app-fit/bin/guesthouse-screen"
+        allow.__globals__["VIEWER"] = path
+        companion = self.base / "plugins/spatial-game-depth/plugin.toml"
+        with patch.object(shutil, "which", return_value=None):
+            self.assertFalse(allow("windows", False))
+            self.assertFalse(allow(None, True))
+            self.assertFalse(allow("unknown", True))
+            self.assertTrue(allow("windows", True))
+            companion.parent.mkdir(parents=True)
+            companion.touch()
+            self.assertFalse(allow("windows", True))
+            self.assertTrue(allow("screen", True))
+            companion.unlink()
+            self.assertTrue(allow("windows", True))
+        with patch.object(shutil, "which", return_value="/opt/bin/spatialhub"):
+            self.assertFalse(allow("windows", True))
+            self.assertTrue(allow("screen", True))
+
     def test_screen_capture_follows_the_toggle_and_session(self):
         self.assertEqual(self.link(True), "subscribe")
         path = self.base / "run/capture-hidden-cursor.lock"

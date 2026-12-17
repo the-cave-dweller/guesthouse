@@ -4,13 +4,23 @@
 
 | Plugin | What it does | How to package |
 |---|---|---|
-| [Plasma Desktop Integration for Windows](app-fit/) | Wayland windows, color and pointer sharing, Dolphin, folder links, System Monitor and selected app termination | Build the viewer first with its script |
+| [Windows to Plasma Translation Layer](app-fit/) | Wayland windows, optional SDR transparency, color and pointer sharing, Dolphin, Plasma default apps in Windows, folder links, System Monitor and selected app termination | Build the viewer first with its script |
+| [Plasma Icons for Windows](plasma-icons/) | Map supported folder and desktop icons for the signed-in user | Build with the plugin’s packaging script |
+| [Adaptive theme preview](plasma-style/) | Try the current Plasma style in a separate Windows test window | Build with the plugin’s packaging script |
+| [Virtual USB](virtual-usb/) | Share a selected Linux microphone or camera on demand with Windows | Package the plugin directory. Requires a host with virtual media support and the matching QEMU build |
 | [PC Workspace for Windows](shared-cpu/) | CPU placement, resource checks, manual USB and local display aliases | ZIP the folder directly |
 | [Dynamic RAM Handler](shared-cpu/README.md#dynamic-ram-handler) | Optional PC Workspace variant with an additional per-machine memory grant | Run `python3 -B plugins/Windows/pack-memory.py shared-cpu-memory.zip` from the repository root |
 | [Dynamic Storage for Windows](dynamic-storage/) | Track sparse disk usage, Linux free space and snapshots. Open Windows Optimize Drives on request | Build the disk helper first with its script |
+| [Native NVIDIA API for Windows](nvidia-api/) | Select the shared GPU, show its model, report its physical board IDs or use native 64-bit NVAPI. Requires NVIDIA GPU-PV controls v2. Native NVAPI may disable DLSS | ZIP the folder directly |
+| [RTX 50 Multi Frame Generation](rtx-frame-generation/) | Request or restore the Cyberpunk 2077 DLSS 6× multiplier per Windows user. Leaves native Odyssey 3D unchanged | Build the settings helper with its script |
 | [Startup Apps for Windows](work-apps/) | Choose Start menu apps to open at sign-in | Build the reader first with its script |
 | [Windows Session Status](session-status/) | Small example that shows sign-in state | ZIP the folder directly |
 
-These plugins run on Linux. The viewer uses Guesthouse's existing Windows helper. None installs an extra Windows service. The [two-sided example](../example/) illustrates the Windows payload contract.
+The Linux host runs the companions and applies settings-only controls. The Plasma viewer uses Guesthouse's Windows helper. [Window transparency](app-fit/TRANSPARENCY.md) requires the updated helper. Older helpers keep the ordinary view. None installs an extra Windows service. The [two-sided example](../example/) illustrates the Windows payload contract.
+
+The [plugin API](../../docs/plugins.md#versions) and the NVIDIA GPU-PV extension
+have separate version numbers. The standard PC Workspace package requests
+`events` and `move-vcpus`. The [scheduling permissions](../../docs/plugins.md#linux-scheduling)
+require an explicit request from a plugin that uses them.
 
 The plugins in this directory are licensed under **GPL-2.0-or-later**. Each packaged plugin includes its own copy of the license.

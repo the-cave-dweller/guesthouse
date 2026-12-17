@@ -116,6 +116,14 @@ impl From<&str> for Failure {
     }
 }
 
+/// A drag format can be reported without requesting any of its data.
+#[derive(Clone)]
+pub enum Caught {
+    Files(Vec<PathBuf>),
+    Text,
+    Other,
+}
+
 /// What the helper does on the screen: on Windows its two windows, in the tests a stand-in.
 pub trait Desk: Send + Sync + 'static {
     fn state(&self) -> DragState;
@@ -134,7 +142,7 @@ pub trait Desk: Send + Sync + 'static {
     fn show_catcher(&self);
     fn hide_catcher(&self);
     /// What the last drag that came onto that window carries, since it was forgotten.
-    fn caught(&self) -> Option<Vec<PathBuf>>;
+    fn caught(&self) -> Option<Caught>;
     fn forget_caught(&self);
 }
 
@@ -228,7 +236,7 @@ impl<D: Desk> Helper<D> {
                 }
                 "ok".to_owned()
             }
-            "catch" => self.catch(wire::number::<i32>(word(1)?)?),
+            "catch" => self.catch(wire::number::<i32>(word(1)?)?, words.get(2) == Some(&"preview")),
             "get" => return self.get(&wire::unpack(word(1)?)?, stream),
             _ => "unknown".to_owned(),
         };
@@ -299,7 +307,7 @@ impl<D: Desk> Helper<D> {
 
     /// Windows tells a window of a drag when the pointer moves onto it, so the pointer is moved a
     /// pixel to and fro until it has.
-    fn catch(&self, milliseconds: i32) -> String {
+    fn catch(&self, milliseconds: i32, preview: bool) -> String {
         // While a drop waits for the user's answer, to Explorer's question about a file of the same
         // name for one, the windows can't be reached, and the pointer isn't dragging anything.
         if self.desk.state() == DragState::Dragging || self.desk.window_is_being_moved() {
@@ -321,6 +329,20 @@ impl<D: Desk> Helper<D> {
         let Some(caught) = self.desk.caught() else {
             self.desk.hide_catcher();
             return "none".to_owned();
+        };
+        let caught = match caught {
+            Caught::Files(paths) => paths,
+            kind => {
+                // A visual handoff keeps the guest drag alive. Remove
+                // the catcher now so another guest window can accept it.
+                self.desk.hide_catcher();
+                return match (preview, kind) {
+                    (true, Caught::Text) => "text",
+                    (true, Caught::Other) => "item",
+                    _ => "none",
+                }
+                .to_owned();
+            }
         };
         // The host ends the drag now. Until it has, the window stays, as it refuses a drop that
         // whatever else is under the pointer might take.

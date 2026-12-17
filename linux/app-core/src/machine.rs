@@ -252,6 +252,9 @@ pub struct Machine {
     /// an older build can still read it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub amd_gpu: String,
+    /// Copied from consented plugin settings into this boot only. Never persisted in a machine or snapshot.
+    #[serde(skip)]
+    pub report_board_ids: bool,
     /// The maker of a Windows guest's card, when its address can't say. An empty `amd_gpu` is setup's
     /// NVIDIA card and an address is AMD's, which is how every machine from before other makers is
     /// read, so those two are never written. An NVIDIA card named by its address is, and so is a maker
@@ -410,6 +413,7 @@ impl Machine {
             linux_gpu: false,
             sound: true,
             amd_gpu: String::new(),
+            report_board_ids: false,
             gpu_maker: None,
             user: String::new(),
             drives: Vec::new(),
@@ -780,39 +784,40 @@ impl Machine {
     /// there saves.
     pub fn save(&self, context: &Context) -> Result<()> {
         let mut saving = self.clone();
-        if let Some(nvme) = self.saved_switch(context, "nvme") {
-            saving.nvme = nvme;
+        let saved = self.saved_machine(context);
+        if let Some(before) = &saved {
+            saving.nvme = before.nvme;
+            saving.virtio_disk = before.virtio_disk;
+            // A Windows machine's network card is moved by a start too, as Windows has the driver.
+            if self.kind == Kind::Windows {
+                saving.virtio_net = before.virtio_net;
+            }
         }
-        if let Some(virtio_disk) = self.saved_switch(context, "virtio_disk") {
-            saving.virtio_disk = virtio_disk;
-        }
-        // A Windows machine's network card is moved by a start too, as Windows has the driver.
-        if self.kind == Kind::Windows
-            && let Some(virtio_net) = self.saved_switch(context, "virtio_net")
-        {
-            saving.virtio_net = virtio_net;
-        }
-        saving.write(context)
+        saving.write(context, saved.as_ref())
     }
 
     /// Saves the machine with its disk on the controller this copy says, and a Windows machine's network
     /// card as this copy has it.
     pub fn save_disk_place(&self, context: &Context) -> Result<()> {
-        self.write(context)
+        self.write(context, self.saved_machine(context).as_ref())
     }
 
-    /// Whether the saved file has the switch `name` on, or nothing if there's no file to say.
-    fn saved_switch(&self, context: &Context, name: &str) -> Option<bool> {
+    /// Use one view of the saved disk, network and sharing settings for each write.
+    fn saved_machine(&self, context: &Context) -> Option<Machine> {
         let text = fs::read_to_string(self.folder(context).join(MACHINE_FILE)).ok()?;
-        let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
-        Some(saved.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false))
+        let mut saved: Machine = serde_json::from_str(&text).ok()?;
+        saved.id.clone_from(&self.id);
+        Some(saved)
     }
 
-    fn write(&self, context: &Context) -> Result<()> {
+    fn write(&self, context: &Context, before: Option<&Machine>) -> Result<()> {
         if let Some(problem) =
             self.problems(crate::settings::max_vram_gib_for(context, self)).into_iter().next()
         {
             return Err(Failure(problem));
+        }
+        if let Some(before) = before {
+            crate::plugins::check_share_change(context, before, self)?;
         }
         write_json(&self.folder(context).join(MACHINE_FILE), self)
     }

@@ -12,6 +12,7 @@
 //! The source and the target are statics, which live as long as the program, so their counts of
 //! references are let be; a FileDrop and its formats' enumerators are counted and freed.
 
+use super::Caught;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Com::{DATADIR_GET, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_NONE, ReleaseStgMedium};
+use windows_sys::Win32::System::Ole::{CF_HDROP, CF_TEXT, CF_UNICODETEXT, DROPEFFECT_NONE, ReleaseStgMedium};
 use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
 use windows_sys::Win32::UI::Shell::DragQueryFileW;
 use windows_sys::core::{BOOL, GUID, HRESULT};
@@ -521,7 +522,7 @@ unsafe extern "system" fn source_give_feedback(_: This, _: u32) -> HRESULT {
 #[repr(C)]
 pub struct DropTarget {
     table: &'static DropTargetTable,
-    seen: fn(Vec<PathBuf>),
+    seen: fn(Caught),
 }
 
 static DROP_TARGET_TABLE: DropTargetTable = DropTargetTable {
@@ -533,7 +534,7 @@ static DROP_TARGET_TABLE: DropTargetTable = DropTargetTable {
 };
 
 impl DropTarget {
-    pub const fn new(seen: fn(Vec<PathBuf>)) -> Self {
+    pub const fn new(seen: fn(Caught)) -> Self {
         DropTarget { table: &DROP_TARGET_TABLE, seen }
     }
 
@@ -568,8 +569,23 @@ unsafe extern "system" fn target_drag_enter(
 ) -> HRESULT {
     // SAFETY: COM calls this on a DropTarget, with the drag's IDataObject.
     unsafe {
-        if let Some(paths) = files_of(data) {
-            ((*(this as *const DropTarget)).seen)(paths);
+        if !data.is_null() {
+            let kind = if let Some(paths) = files_of(data).filter(|paths| !paths.is_empty()) {
+                Caught::Files(paths)
+            } else {
+                // Ask only whether a text format exists. Never request
+                // the contents or inspect the clipboard for an icon.
+                let table = &**(data as *const *const DataObjectTable);
+                if [CF_UNICODETEXT, CF_TEXT]
+                    .into_iter()
+                    .any(|id| (table.query_get_data)(data, &format(id)) == S_OK)
+                {
+                    Caught::Text
+                } else {
+                    Caught::Other
+                }
+            };
+            ((*(this as *const DropTarget)).seen)(kind);
         }
         refuse(effect)
     }

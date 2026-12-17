@@ -408,7 +408,7 @@ impl LocalHost<'_> {
             start = start.with_mirror();
         }
         if let Some(maker) = machine.windows_maker() {
-            start = start.on_card(maker, &machine.amd_gpu)?;
+            start = start.on_windows_card(maker, machine)?;
             if maker == GpuMaker::Amd {
                 start = start.with_render_identity(plan.render_identity);
             }
@@ -419,6 +419,9 @@ impl LocalHost<'_> {
         let mut daemon = start.spawn(&plan.run_folder, &memory)?;
         self.wait_for_daemon(&mut daemon)?;
         let mut qemu = self.spawn_qemu(&plan, Some(&memory), handed)?;
+        if plan.temporary_nvidia_card {
+            crate::plugins::note_nvidia_card(self.context, machine, qemu.id());
+        }
         // Before Windows is up, so it boots where it will run. A monitor that doesn't answer is
         // the agent's wait to say.
         if !plan.vcpu_pins.is_empty() && self.wait_for_monitor(&mut qemu).is_ok() {

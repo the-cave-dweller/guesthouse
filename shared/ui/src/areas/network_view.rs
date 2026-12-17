@@ -406,6 +406,10 @@ fn sharing_card(sharing: &SharingVm, cx: &PageCx) -> Div {
         card = card.child(setting_row("Drag Files", "Both ways, as copies", toggle, cx.p));
     }
     let edit = sharing.can_edit;
+    #[cfg(target_os = "linux")]
+    let (folder_lock, read_only_lock) = (sharing.folder_lock.as_deref(), sharing.read_only_lock.as_deref());
+    #[cfg(not(target_os = "linux"))]
+    let (folder_lock, read_only_lock): (Option<&str>, Option<&str>) = (None, None);
     #[cfg(target_os = "macos")]
     let mac_on = sharing.mac_folders.as_ref().is_some_and(|f| f.enabled);
     #[cfg(not(target_os = "macos"))]
@@ -449,7 +453,7 @@ fn sharing_card(sharing: &SharingVm, cx: &PageCx) -> Div {
             "network-folder-choose",
             "Choose",
             BtnKind::Secondary,
-            edit,
+            edit && folder_lock.is_none(),
             act(NetworkAction::ChooseFolder),
             cx,
         ))
@@ -458,13 +462,16 @@ fn sharing_card(sharing: &SharingVm, cx: &PageCx) -> Div {
                 "network-folder-clear",
                 "Clear",
                 BtnKind::Secondary,
-                edit,
+                edit && folder_lock.is_none(),
                 act(NetworkAction::ClearFolder),
                 cx,
             )
         }));
     if !mac_on {
         card = card.child(setting_row("Shared Folder", &sharing.folder, buttons.into_any_element(), cx.p));
+        if let Some(reason) = folder_lock {
+            card = card.child(note(reason, cx));
+        }
     }
     if sharing.has_folder || mac_on {
         card = card.child(note(&format!("The guest sees it {}.", sharing.folder_place), cx));
@@ -501,8 +508,13 @@ fn sharing_card(sharing: &SharingVm, cx: &PageCx) -> Div {
     }
     if sharing.has_folder {
         let virtiofs = sharing.virtiofs.as_ref().filter(|v| v.on);
-        let toggle =
-            switch("network-read-only", sharing.read_only, edit, act(NetworkAction::ToggleReadOnly), cx);
+        let toggle = switch(
+            "network-read-only",
+            sharing.read_only,
+            edit && read_only_lock.is_none(),
+            act(NetworkAction::ToggleReadOnly),
+            cx,
+        );
         let line = if virtiofs.is_some_and(|v| v.project_files == Some(true)) {
             if sharing.read_only {
                 "Turn off to let the guest change and delete project files on your Mac."
@@ -519,6 +531,9 @@ fn sharing_card(sharing: &SharingVm, cx: &PageCx) -> Div {
             "The guest can change and delete files in this folder."
         };
         card = card.child(setting_row("Read Only", line, toggle, cx.p));
+        if let Some(reason) = read_only_lock.filter(|reason| Some(*reason) != folder_lock) {
+            card = card.child(note(reason, cx));
+        }
     }
     if let Some(virtiofs) = &sharing.virtiofs {
         let toggle = switch(

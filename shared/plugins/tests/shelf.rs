@@ -39,6 +39,37 @@ fn the_users_plugin_takes_the_place_of_the_apps_and_a_bad_folder_is_said() {
 }
 
 #[test]
+fn an_app_upgrade_keeps_the_users_copy_and_an_incompatible_replacement_cannot_evict_it() {
+    let root = common::folder("upgrade");
+    let yours = root.join("user");
+    let download = root.join("download");
+    plugin(&download, "echo");
+    let installed = install(&download, &yours).unwrap();
+    let digest = folder_sha256(&installed.folder).unwrap();
+
+    // The next app release ships its own plugin with the same id.
+    let updated = root.join("new-app");
+    plugin(&updated.join("echo"), "echo");
+    fs::write(updated.join("echo/bin/echo"), "bundled copy").unwrap();
+    let current = list(&updated, &yours);
+    assert_eq!(current.find("echo"), Some(&installed));
+
+    // Neither a future manifest API nor a newer minimum host version
+    // may displace the user's working plugin during a folder install.
+    let original = common::read("echo.plugin.toml");
+    for incompatible in [
+        original.replace("api = 1", "api = 999"),
+        original.replace("api = 1", "api = 1\nneeds_guesthouse = \"999.0.0\""),
+    ] {
+        fs::write(download.join("plugin.toml"), incompatible).unwrap();
+        assert!(install(&download, &yours).is_err());
+        assert_eq!(folder_sha256(&installed.folder).unwrap(), digest);
+        assert_eq!(list(&updated, &yours).find("echo"), Some(&installed));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_plugin_is_added_from_any_folder_in_place_of_its_earlier_copy() {
     let root = common::folder("shelf-install");
     let yours = root.join("yours");
@@ -127,4 +158,32 @@ fn a_payload_is_added_only_with_the_files_its_manifest_hashes() {
     let entry = install(&download, &yours).unwrap();
     let payload = entry.manifest.guest.windows.unwrap();
     assert_eq!(payload.check_files(&entry.folder), Ok(()));
+}
+
+#[test]
+fn host_requirements_are_optional_checked_and_part_of_the_approved_package() {
+    let root = common::folder("shelf-requirements");
+    let download = root.join("download");
+    let yours = root.join("plugins");
+    plugin(&download, "echo");
+    let plain = install(&download, &yours).unwrap();
+    assert!(plain.manifest.requirements.is_empty());
+    let old = folder_sha256(&plain.folder).unwrap();
+    let file = download.join("requirements.toml");
+    for bad in [
+        "[[requirement]]\nkey = 'clipboard'",
+        "[[requirement]]\nkey = 'share'\nwhen = 'unknown'",
+        "[[requirement]]\nkey = 'share'\nwhen = 'greeting'",
+        "[[requirement]]\nkey = 'share'\nextra = true",
+        "[[requirement]]\nkey = 'share'\n[[requirement]]\nkey = 'share'",
+    ] {
+        fs::write(&file, bad).unwrap();
+        assert!(install(&download, &yours).is_err());
+        assert_eq!(folder_sha256(&plain.folder).unwrap(), old);
+    }
+    fs::write(file, "[[requirement]]\nkey = 'app-windows'").unwrap();
+    let updated = install(&download, &yours).unwrap();
+    assert_ne!(folder_sha256(&updated.folder).unwrap(), old);
+    assert_eq!(updated.manifest.requirements.len(), 1);
+    assert_eq!(list(&root.join("none"), &yours).find("echo"), Some(&updated));
 }

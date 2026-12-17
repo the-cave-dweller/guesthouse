@@ -399,7 +399,7 @@ pub fn shell_start(path: &str, args: &str) -> Result<(), String> {
 // "aumid:" and the Application User Model ID of a packaged (Store) app. A Store app's window belongs to
 // ApplicationFrameHost.exe, the same process for all of them, so the program is the process of the
 // CoreWindow inside the frame. `name` is what the program calls itself, not the window's title.
-// scans a frame host's window waits for its CoreWindow before it counts as the host's own
+// Keep the initial layout wait short. Identification may finish after publication.
 const ID_TRIES_MOST: i32 = 3;
 
 /// Something of a process read into a buffer of a given length, "" when it cannot be.
@@ -450,25 +450,72 @@ fn package_folder(full_name: &str) -> String {
     }
 }
 
+struct FrameChild {
+    host: u32,
+    pid: u32,
+}
+
 unsafe extern "system" fn core_window(child: HWND, found: LPARAM) -> i32 {
     if class_of(child as Hwnd) != "Windows.UI.Core.CoreWindow" {
         return 1;
     }
     let (_, pid) = thread_process(child as Hwnd);
-    if pid != 0 {
-        // SAFETY: the number core_window_pid lent for the call.
-        unsafe { *(found as *mut u32) = pid };
+    // SAFETY: the caller lends the search record until enumeration returns.
+    let search = unsafe { &mut *(found as *mut FrameChild) };
+    if pid != 0 && pid != search.host {
+        search.pid = pid;
         return 0;
     }
     1
 }
 
-// The process of the CoreWindow inside a frame host's window, 0 while there is none.
-fn core_window_pid(frame: Hwnd) -> u32 {
-    let mut found = 0u32;
-    // SAFETY: the number outlives the call, which is all the callback sees it in.
+fn core_window_pid(frame: Hwnd, host: u32) -> u32 {
+    let mut found = FrameChild { host, pid: 0 };
+    // SAFETY: EnumChildWindows is synchronous and never retains the pointer.
     unsafe { EnumChildWindows(hwnd(frame), Some(core_window), (&raw mut found) as LPARAM) };
-    found
+    found.pid
+}
+
+impl Cell {
+    pub(super) fn needs_identity(&self, now: i64) -> bool {
+        !self.id_settled || self.identity_due.is_some_and(|due| now >= due)
+    }
+
+    fn frame_identity(&mut self, pid: u32, now: i64) -> Option<u32> {
+        if pid == 0 || pid == self.pid {
+            // Don't persist the shared executable as the app. Keep the last
+            // confirmed identity while a child's surface is being recreated.
+            if self.id_tries > ID_TRIES_MOST {
+                self.id_settled = true;
+                self.identity_due = Some(now + if self.id_tries <= 10 { 200 } else { 1000 });
+            }
+            return None;
+        }
+        // Frames may be reused. Only read the package and manifest on change.
+        self.identity_due = Some(now + 2000);
+        (pid != self.app_pid || self.app.is_empty()).then_some(pid)
+    }
+}
+
+#[test]
+fn a_frame_can_open_before_its_application_and_rebind_without_losing_its_icon() {
+    let mut frame = Cell { pid: 12, ..Cell::default() };
+    for attempt in 1..=ID_TRIES_MOST + 1 {
+        frame.id_tries = attempt;
+        assert_eq!(frame.frame_identity(0, 20), None);
+        assert_eq!(frame.id_settled, attempt > ID_TRIES_MOST);
+    }
+    assert!(!frame.needs_identity(219));
+    assert!(frame.needs_identity(220));
+    assert_eq!(frame.frame_identity(13, 220), Some(13));
+    frame.app_pid = 13;
+    frame.app = "aumid:Example_123!Example".into();
+    assert!(!frame.needs_identity(221));
+    assert_eq!(frame.frame_identity(13, 2220), None);
+    assert_eq!(frame.frame_identity(12, 4220), None);
+    assert_eq!(frame.app_pid, 13);
+    assert_eq!(frame.frame_identity(19, 4420), Some(19));
+    assert!(!Cell { id_settled: true, ..Cell::default() }.needs_identity(i64::MAX));
 }
 
 /// What a program file says of itself in its version resource: (FileDescription, ProductName), as FileVersionInfo reads them.
@@ -641,22 +688,24 @@ fn read_manifest(folder: &str) -> Result<Option<xml::Document>, String> {
 }
 
 impl Helper {
-    pub fn identify(&mut self, h: Hwnd) {
+    pub fn identify(&mut self, h: Hwnd, now: i64) {
         let c = &mut self.cells[h];
-        c.id_tries += 1;
-        let mut pid = c.pid;
+        c.id_tries = c.id_tries.saturating_add(1);
         let host = c.exe.eq_ignore_ascii_case("ApplicationFrameHost.exe");
-        if host {
-            let real = core_window_pid(c.src);
-            if real != 0 && real != pid {
-                pid = real;
-            } else if c.id_tries <= ID_TRIES_MOST {
-                // the CoreWindow comes a moment after its frame: ask again at the next scan
-                return;
-            }
-        }
+        let pid = if host {
+            let real = core_window_pid(c.src, c.pid);
+            let Some(pid) = c.frame_identity(real, now) else { return };
+            pid
+        } else {
+            c.pid
+        };
         let path = full_path_of(pid);
         let aumid = aumid_of(pid);
+        if host && aumid.is_empty() && path.is_empty() {
+            c.identity_due = Some(now + 250);
+            c.id_settled = true;
+            return;
+        }
         let app = if aumid.is_empty() { path.clone() } else { format!("aumid:{aumid}") };
         let name = self.name_of_program(&app, &path, pid);
         let c = &mut self.cells[h];

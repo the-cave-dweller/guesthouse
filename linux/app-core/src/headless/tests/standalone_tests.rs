@@ -30,6 +30,7 @@ fn a_windows_machine_gets_its_daemon_and_qemu_with_the_memory_in_files() {
         format!("GUESTHOUSE_RAM_FILE={ram}"),
         format!("GUESTHOUSE_WINDOW_FILE={window}"),
         "GUESTHOUSE_RAM=16G".to_owned(),
+        "GUESTHOUSE_NVIDIA_BOARD_IDS=0".to_owned(),
         "GUESTHOUSE_SLOT=0".to_owned(),
         format!("GUESTHOUSE_STORE={}", context.paths.store.display()),
         format!("rm -f {ram} {window}"),

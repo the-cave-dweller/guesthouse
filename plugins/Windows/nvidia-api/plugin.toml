@@ -1,0 +1,31 @@
+api = 1
+nvidia_gpu_pv = 2
+id = "nvidia-api"
+name = "Native NVIDIA API for Windows"
+version = "0.4.0"
+description = "Choose a shared GPU, show its model, report its board IDs or use native NVAPI. The adapter stays virtual. Native NVAPI can affect DLSS."
+capabilities = []
+
+[[setting]]
+key = "nvidia_adapter"
+kind = "text"
+label = "Shared NVIDIA GPU at next full start"
+default = "Machine setting"
+
+[[setting]]
+key = "native_nvapi"
+kind = "toggle"
+label = "Use native NVAPI at next full start"
+default = false
+
+[[setting]]
+key = "display_model"
+kind = "toggle"
+label = "Show host GPU on the GPU-PV display"
+default = false
+
+[[setting]]
+key = "report_board_ids"
+kind = "toggle"
+label = "Report board IDs at next full start"
+default = false

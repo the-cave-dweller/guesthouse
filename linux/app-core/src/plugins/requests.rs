@@ -41,8 +41,18 @@ impl Host<'_> {
     /// Does what the plugin asked, which the user granted it, and answers.
     pub(super) fn act(&mut self, id: &str, asked: u64, request: &Request) {
         let done = match request {
+            Request::MediaOpen { kind, name, serial } => {
+                return self.open_media(id, asked, *kind, name, serial);
+            }
+            Request::MediaClose { kind } => self.close_media(id, *kind).map(|()| Answer::done(asked)),
             Request::WatchScreen => return self.watch_screen(id, asked),
             Request::MoveVcpus { to } => self.move_vcpus(to).map(|()| Answer::done(asked)),
+            Request::ScheduleVcpus { background } => {
+                self.schedule(id, super::scheduling::Kind::Cpu, *background).map(|()| Answer::done(asked))
+            }
+            Request::ScheduleIo { background } => {
+                self.schedule(id, super::scheduling::Kind::Io, *background).map(|()| Answer::done(asked))
+            }
             Request::MemoryStatus => {
                 self.memory_status(id).map(|memory| Answer { memory: Some(memory), ..Answer::done(asked) })
             }

@@ -277,7 +277,11 @@ pub fn machine_card_warning(context: &Context, machine: &Machine) -> Option<Stri
     if machine.windows_maker() != Some(GpuMaker::Nvidia) {
         return None;
     }
-    let card = match machine.windows_card_address() {
+    // The warning is shown before the start task is created. Use the same
+    // selection here so a supported default cannot hide an experimental GPU.
+    let controls = crate::plugins::NvidiaControls::read(context, machine).ok()?;
+    let selected = controls.for_start(machine);
+    let card = match selected.windows_card_address() {
         Some(pci) => nvidia_card_at(context, pci),
         None => card_judged(context),
     };

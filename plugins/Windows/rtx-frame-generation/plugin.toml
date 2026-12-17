@@ -1,0 +1,31 @@
+api = 1
+id = "rtx-frame-generation"
+name = "RTX 50 Multi Frame Generation"
+version = "0.1.0"
+description = "Request DLSS 6x in Cyberpunk 2077 on an RTX 50 Series GPU. Close the game first. Restore the previous multiplier before removal."
+run = "bin/host"
+capabilities = ["events"]
+
+[[setting]]
+key = "check"
+kind = "button"
+label = "Check GPU and Cyberpunk settings"
+default = false
+
+[[setting]]
+key = "apply"
+kind = "button"
+label = "Request 6x for Cyberpunk 2077"
+default = false
+
+[[setting]]
+key = "automatic"
+kind = "toggle"
+label = "Request 6x at Windows sign-in"
+default = false
+
+[[setting]]
+key = "restore"
+kind = "button"
+label = "Restore previous multiplier"
+default = false

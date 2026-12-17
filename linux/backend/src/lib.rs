@@ -58,6 +58,12 @@ pub trait Backend: Sized {
     /// What the card and its driver turned out to be.
     fn facts(&self) -> &AdapterFacts;
 
+    /// Subsystem vendor and board ID read from the selected physical card, when available.
+    /// These describe the board behind the render adapter and never select a Windows driver.
+    fn pci_subsystem(&self) -> Option<(u16, u16)> {
+        None
+    }
+
     /// The descriptor the GPU's own interrupts post to, for a backend whose waits can sleep on
     /// them. `None`, as it stays, when there is nothing to be woken by.
     fn wake_descriptor(&self) -> Option<std::os::fd::RawFd> {

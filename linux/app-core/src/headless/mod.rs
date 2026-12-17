@@ -98,6 +98,7 @@ pub const USAGE: &str = "usage: guesthouse-vm COMMAND [MACHINE]
   plugins set MACHINE PLUGIN KEY VALUE
                              set one of a plugin's settings, for the machine or for every machine
                              as the setting says. A running machine's plugin is told at once
+  plugins reset MACHINE PLUGIN [--yes]
   plugins remove PLUGIN [--yes]
                              take one of your plugins off every machine and delete it
   plugins logs MACHINE PLUGIN

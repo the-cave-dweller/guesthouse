@@ -11,7 +11,7 @@ use crate::app::{App, Message};
 use crate::shell;
 use guesthouse_app_core::machine::Machine;
 use guesthouse_app_core::plugins::{
-    self, Enabling, OnMachine, PluginRun, disable, enable, install, listing, log_file, on_machine,
+    self, Enabling, OnMachine, PluginRun, disable, enable, install, listing_for, log_file, on_machine,
     read_state, set_setting,
 };
 use guesthouse_app_core::processes::running_machine;
@@ -19,7 +19,7 @@ use guesthouse_app_core::slots;
 use guesthouse_plugins_core::archive::{self, Package};
 use guesthouse_plugins_core::{Setting, SettingKind, SettingValue, sentences};
 use guesthouse_ui::PathKind;
-use guesthouse_ui::areas::placement::{CardId, tab_of};
+use guesthouse_ui::areas::placement::{CardId, shows_any, tab_of};
 use std::path::PathBuf;
 
 /// How many ticks what was read is kept before it is read again while the card shows, as how a
@@ -37,6 +37,8 @@ pub struct PluginFact {
 /// What was read, for one machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginFacts {
+    /// Values and labels travel together. Never map a click by enumerating the hardware again.
+    pub nvidia_adapters: Vec<guesthouse_app_core::card_choice::CardChoice>,
     /// Host RAM, independent of the machine's saved size. Read off the UI thread.
     pub host_ram_mib: u64,
     pub machine: String,
@@ -49,6 +51,7 @@ pub struct PluginFacts {
 #[derive(Debug, Default)]
 pub struct PluginsState {
     pub facts: Option<PluginFacts>,
+    requirements: Requirements,
     /// The open menu belongs to the selected machine, even across polling.
     menu: Option<(String, String)>,
     reading: bool,
@@ -61,7 +64,28 @@ pub struct PluginsState {
     pub typed: Option<Typed>,
 }
 
+/// Only the controls a plugin can constrain need this query. Keep the last
+/// answer during polling, but never use another machine's answer.
+#[derive(Debug, Default)]
+struct Requirements {
+    shown: Option<(String, plugins::RequiredSettings)>,
+    reading: bool,
+    invalidated: bool,
+    ticks: u32,
+}
+
 impl PluginsState {
+    pub fn lock_reason(&self, machine: &Machine, key: &str) -> Option<String> {
+        let state = &self.requirements;
+        if let Some((_, required)) = state.shown.as_ref().filter(|(id, _)| id == &machine.id) {
+            let names = required.required_by(key)?;
+            return Some(format!(
+                "Required by {names}. Turn off the feature or plugin in Plugins to change this."
+            ));
+        }
+        state.reading.then(|| "Checking plugin requirements…".to_owned())
+    }
+
     pub fn is_open(&self, machine: &str, plugin: &str) -> bool {
         self.menu.as_ref().is_some_and(|(m, p)| m == machine && p == plugin)
     }
@@ -103,7 +127,7 @@ pub fn setting_rows(facts: &PluginFacts) -> impl Iterator<Item = (&PluginFact, &
 
 /// Reads them for a machine: the shelf, the machine's file, and the plugins' program's note while it runs.
 pub fn read_facts(context: &guesthouse_app_core::context::Context, machine: &Machine) -> PluginFacts {
-    let listing = listing(context);
+    let listing = listing_for(context, machine);
     let notes = running_machine(context, machine)
         .map(|(number, _)| Some(slots::number(number)))
         .filter(|slot| plugins::pid(context, *slot).is_some())
@@ -118,11 +142,55 @@ pub fn read_facts(context: &guesthouse_app_core::context::Context, machine: &Mac
         })
         .collect();
     let host_ram_mib = guesthouse_app_core::host::total_ram(context) >> 20;
-    PluginFacts { machine: machine.id.clone(), plugins, problems: listing.problems, host_ram_mib }
+    let nvidia_adapters = if listing.entries.iter().any(|entry| entry.manifest.nvidia_gpu_pv.is_some()) {
+        plugins::nvidia_adapters(context, machine)
+    } else {
+        Vec::new()
+    };
+    PluginFacts {
+        machine: machine.id.clone(),
+        plugins,
+        problems: listing.problems,
+        host_ram_mib,
+        nvidia_adapters,
+    }
+}
+
+fn check_requirements(app: &mut App) {
+    if !app.window.open || !shows_any(app.tab, &[CardId::Apps, CardId::Sharing]) {
+        app.areas.devices.plugins.requirements.shown = None;
+        return;
+    }
+    let Some(machine) = app.current().map(|entry| entry.machine.clone()) else { return };
+    let state = &mut app.areas.devices.plugins.requirements;
+    state.ticks += 1;
+    let current = state.shown.as_ref().is_some_and(|(id, _)| id == &machine.id);
+    if state.reading || (current && state.ticks < READ_AGAIN_TICKS) {
+        return;
+    }
+    state.reading = true;
+    state.invalidated = false;
+    state.ticks = 0;
+    app.jobs.spawn(format!("plugin requirements {}", machine.id), move |context| {
+        let required = plugins::requirements(context, &machine);
+        Message::Devices(DevicesMsg::Requirements(machine.id, required))
+    });
+}
+
+pub fn took_requirements(app: &mut App, id: String, required: plugins::RequiredSettings) {
+    let current = app.current().is_some_and(|entry| entry.machine.id == id);
+    let state = &mut app.areas.devices.plugins.requirements;
+    state.reading = false;
+    if state.invalidated || !current {
+        check_requirements(app);
+    } else {
+        state.shown = Some((id, required));
+    }
 }
 
 /// Each second, on the card's tab: read again when the machine is another, or what was read is old.
 pub fn tick(app: &mut App) {
+    check_requirements(app);
     if tab_of(CardId::Plugins) != Some(app.tab) || !app.window.open {
         app.areas.devices.plugins.asked_for = None;
         return;
@@ -147,11 +215,11 @@ pub fn tick(app: &mut App) {
 pub fn read(app: &mut App) {
     let Some(machine) = app.current().map(|entry| entry.machine.clone()) else { return };
     let state = &mut app.areas.devices.plugins;
-    state.asked_for = Some(machine.id.clone());
-    state.ticks = 0;
     if state.reading {
         return;
     }
+    state.asked_for = Some(machine.id.clone());
+    state.ticks = 0;
     state.reading = true;
     app.jobs.spawn(format!("plugins {}", machine.id), move |context| {
         Message::Devices(DevicesMsg::Plugins(Box::new(read_facts(context, &machine))))
@@ -159,8 +227,16 @@ pub fn read(app: &mut App) {
 }
 
 pub fn took(app: &mut App, facts: PluginFacts) {
+    app.areas.devices.plugins.reading = false;
+    // A slow folder hash can finish after the user has switched machines.
+    // Read the current system immediately instead of caching the previous one.
+    if app.current().is_some_and(|entry| entry.machine.id != facts.machine) {
+        if tab_of(CardId::Plugins) == Some(app.tab) {
+            read(app);
+        }
+        return;
+    }
     let state = &mut app.areas.devices.plugins;
-    state.reading = false;
     if state.menu.as_ref().is_some_and(|(machine, plugin)| {
         machine == &facts.machine && !facts.plugins.iter().any(|f| &f.on.entry.manifest.id == plugin)
     }) {
@@ -172,6 +248,12 @@ pub fn took(app: &mut App, facts: PluginFacts) {
 /// A change finished: what it said, or why it didn't happen, and the card is read again.
 pub fn changed(app: &mut App, done: Result<String, String>) {
     app.areas.devices.plugins.changing = false;
+    if done.is_ok() {
+        let state = &mut app.areas.devices.plugins.requirements;
+        state.shown = None;
+        state.invalidated = true;
+        check_requirements(app);
+    }
     match done {
         Ok(said) if !said.is_empty() => app.toast(said),
         Ok(_) => {}
@@ -253,15 +335,21 @@ pub fn review_zip(app: &mut App, id: String, result: Result<Box<Package>, String
         return;
     }
     let manifest = &package.manifest;
-    if manifest.guest.windows.is_some() && machine.kind != guesthouse_app_core::machine::Kind::Windows {
-        app.problem("This plugin requires a Windows machine.".to_owned());
+    if let Err(problem) = guesthouse_app_core::plugins::check_plugin_target(manifest, machine) {
+        app.problem(problem.0);
         return;
     }
     let mut lines = sentences(manifest);
-    lines.insert(
-        0,
-        format!("Plugin ID: {}. Installing replaces any user copy with this ID on this PC.", manifest.id),
-    );
+    let update = fact(app, machine, &manifest.id).map(|fact| &fact.on.entry.manifest);
+    let message = if let Some(previous) = update {
+        format!(
+            "Update {} {} → {} {} ({}). Compatible settings stay with this plugin ID.",
+            previous.name, previous.version, manifest.name, manifest.version, manifest.id
+        )
+    } else {
+        format!("Plugin ID: {}. Installing replaces any user copy with this ID on this PC.", manifest.id)
+    };
+    lines.insert(0, message);
     if manifest.guest.windows.is_some() {
         lines.push("Guesthouse will install the Windows component automatically at the next machine start. Check Windows for any additional prompts.".to_owned());
     }
@@ -289,6 +377,7 @@ pub fn install_zip(app: &mut App, machine: &Machine, agreed: &str) {
         if guesthouse_plugins_core::folder_sha256(package.folder()).map_err(|e| e.0)? != package.sha256 {
             return Err("The package changed. Choose the ZIP again.".to_owned());
         }
+        plugins::check_plugin_target(&package.manifest, &machine).map_err(|e| e.0)?;
         let entry = install(context, package.folder()).map_err(|e| e.0)?;
         let id = &entry.manifest.id;
         match enable(context, &machine, id, Some(&package.sha256)).map_err(|e| e.0)? {
@@ -316,7 +405,9 @@ pub fn choose_folder(app: &mut App) {
 pub fn add(app: &mut App, folder: PathBuf) {
     run(app, "add plugin", move |context| {
         let entry = install(context, &folder).map_err(|failure| failure.0)?;
-        Ok(format!("{} {} was added.", entry.manifest.name, entry.manifest.version))
+        let m = &entry.manifest;
+        let system = m.guest_system().label();
+        Ok(format!("{} {} added · {system}. Turn on per machine.", m.name, m.version))
     });
 }
 
@@ -392,11 +483,24 @@ pub fn toggle_setting(app: &mut App, machine: &Machine, n: u16) {
 
 /// A choice row's chip with index `chosen`.
 pub fn choose_setting(app: &mut App, machine: &Machine, n: u16, chosen: usize) {
-    let Some((plugin, setting)) = setting_at(app, machine, n).filter(|(_, s)| s.kind == SettingKind::Choice)
-    else {
-        return;
+    let Some((plugin, setting)) = setting_at(app, machine, n) else { return };
+    let choice = if setting.key == guesthouse_plugins_core::NVIDIA_ADAPTER
+        && fact(app, machine, &plugin).is_some_and(|f| f.on.entry.manifest.nvidia_gpu_pv.is_some())
+    {
+        let Some(facts) = app.areas.devices.plugins.facts.as_ref() else { return };
+        if chosen == 0 {
+            guesthouse_plugins_core::SAVED_ADAPTER.to_owned()
+        } else {
+            let Some(card) = facts.nvidia_adapters.get(chosen - 1) else { return };
+            card.address.clone()
+        }
+    } else {
+        if setting.kind != SettingKind::Choice {
+            return;
+        }
+        let Some(choice) = setting.choices.get(chosen).cloned() else { return };
+        choice
     };
-    let Some(choice) = setting.choices.get(chosen).cloned() else { return };
     set(app, machine, plugin, setting.key, choice);
 }
 
@@ -424,6 +528,24 @@ fn set(app: &mut App, machine: &Machine, plugin: String, key: String, text: Stri
         set_setting(context, &machine, &plugin, &key, &text)
             .map(|_| String::new())
             .map_err(|failure| failure.0)
+    });
+}
+
+pub fn ask_restore(app: &mut App, machine: &Machine, id: &str) {
+    let Some(fact) = fact(app, machine, id) else { return };
+    let asked = Asked::RestorePluginSettings { id: id.to_owned(), name: fact.on.entry.manifest.name.clone() };
+    app.areas.devices.question = Some((machine.id.clone(), asked));
+}
+
+pub fn restore(app: &mut App, machine: &Machine, id: String) {
+    let typed = &mut app.areas.devices.plugins.typed;
+    if typed.as_ref().is_some_and(|value| value.machine == machine.id && value.plugin == id) {
+        *typed = None;
+    }
+    let machine = machine.clone();
+    run(app, "restore plugin settings", move |context| {
+        plugins::restore_settings(context, &machine, &id).map_err(|failure| failure.0)?;
+        Ok(format!("Original settings restored for {}.", machine.name))
     });
 }
 

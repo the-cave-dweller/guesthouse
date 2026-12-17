@@ -25,6 +25,7 @@ fn program(adapters: &[&str], keeps_copy: bool) -> Program {
         exe: "game.exe".into(),
         adapters: adapters.iter().map(|a| (*a).to_owned()).collect(),
         keeps_copy,
+        graphics_context: false,
     }
 }
 
@@ -52,4 +53,24 @@ fn flagged_programs_come_first() {
     sort(&mut list);
     let titles: Vec<&str> = list.iter().map(|p| p.title.as_str()).collect();
     assert_eq!(titles, ["c", "b", "a"]);
+}
+
+#[test]
+fn mixed_engines_do_not_imply_software_only() {
+    let result = verdict(&program(&["Microsoft Basic Render Driver", "GPU"], false));
+    assert_eq!(result.label.text, "Multiple adapters");
+    assert_eq!(verdict(&program(&[], false)).label.text, "No 3D activity reported");
+}
+
+#[test]
+fn cumulative_counts_require_two_samples_and_a_positive_delta() {
+    assert!(!advanced(None, 10));
+    assert!(!advanced(Some(12), 12));
+    assert!(!advanced(Some(17), 2));
+    assert!(advanced(Some(0), 5));
+    let mut p = program(&[], false);
+    p.graphics_context = true;
+    assert_eq!(verdict(&p).label.text, "NVIDIA graphics context");
+    p.adapters.push("Microsoft Basic Render Driver".into());
+    assert_eq!(verdict(&p).label.text, "GPU context and software activity");
 }

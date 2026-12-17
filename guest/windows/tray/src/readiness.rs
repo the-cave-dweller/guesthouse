@@ -61,7 +61,7 @@ const ULTIMATE: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 /// Free space under this share of the drive is low.
 const LOW_FREE_PERCENT: u64 = 10;
 
-const DISPLAY: (&str, &str) = ("Open setting", "ms-settings:display");
+const DISPLAY: (&str, &str) = ("Open setting", "ms-settings:display-advanced");
 const POWER: (&str, &str) = ("Open setting", "ms-settings:powersleep");
 const GAMING: (&str, &str) = ("Open setting", "ms-settings:gaming-gamemode");
 const CORE_ISOLATION: (&str, &str) = ("Open setting", "windowsdefender://coreisolation");
@@ -140,7 +140,10 @@ pub fn checks(inputs: &Inputs) -> Vec<Check> {
                 what,
                 value: format!("{} Hz of {} Hz", screen.hertz, screen.most),
                 standing: Standing::LookAt,
-                why: Some("This screen can run faster than it does now.".to_owned()),
+                why: Some(
+                    "Windows offers a higher refresh rate. Match the active host display for smooth pacing."
+                        .to_owned(),
+                ),
                 button: Some(DISPLAY),
             });
         } else if screen.hertz > 1 {

@@ -43,6 +43,9 @@ pub fn set_on(context: &Context, machine: &Machine, on: bool) -> Result<()> {
         return Err(Failure(format!("{SETTING} is only for a Windows machine with GPU-PV.")));
     }
     if !on {
+        if is_on(context, machine) {
+            crate::plugins::requirements(context, machine).check_change(SETTING)?;
+        }
         return match fs::remove_file(switch_file(context, machine)) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),

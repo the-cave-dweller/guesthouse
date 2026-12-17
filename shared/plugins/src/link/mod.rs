@@ -19,7 +19,7 @@ pub use from_guesthouse::{
     parse_guesthouse_packet, revoked_packet, settings_packet,
 };
 pub use from_plugin::{
-    Level, PluginMessage, Request, parse_plugin_packet, plugin_hello_packet, status_packet,
+    Level, MediaKind, PluginMessage, Request, parse_plugin_packet, plugin_hello_packet, status_packet,
 };
 
 use serde_json::Value;

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Only send a fixed action to the machine that owns this subscription."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+
+PLUGIN = "rtx-frame-generation"
+TOOL = Path(__file__).resolve().with_name("rtx_settings")
+
+
+def action(machine, operation):
+    try:
+        result = subprocess.run([TOOL, machine, operation], text=True, stdout=subprocess.PIPE,
+                                timeout=22, stdin=subprocess.DEVNULL, check=True)
+        line = result.stdout.strip()
+        if line.startswith(("OK ", "WAIT ")) and len(line) <= 200:
+            return ("ok" if line.startswith("OK ") else "warn", line.split(" ", 1)[1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "warn", "No confirmed response. Check Windows sign-in and Guesthouse Tools."
+
+
+def run(link, machine):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", machine):
+        return
+
+    def send(t, **fields):
+        link.sendall(json.dumps(dict(t=t, **fields)).encode())
+
+    send("hello", v=1, plugin=PLUGIN)
+    hello = json.loads(link.recv(65536))
+    guest = hello.get("machine", {})
+    if (hello.get("t") != "hello" or hello.get("v") != 1 or hello.get("plugin") != PLUGIN
+            or guest.get("id") != machine or guest.get("os") != "windows"
+            or "events" not in hello.get("granted", [])):
+        return
+    settings = hello["settings"]
+    signed_in = False
+    send("subscribe", id=1, kinds=["signed-in", "nobody-signed-in", "guest-restarting", "stopping", "stopped"])
+    while raw := link.recv(65536):
+        msg = json.loads(raw)
+        kind = msg.get("t")
+        event = msg.get("kind") if kind == "event" else None
+        if kind == "revoked" or (kind == "answer" and not msg.get("ok")) or event in ("stopping", "stopped"):
+            return
+        if event in ("nobody-signed-in", "guest-restarting"):
+            signed_in = False
+            send("status", level="ok", text="Waiting for a Windows sign-in.")
+            continue
+        if event == "signed-in" and not signed_in:
+            signed_in = True
+            if not settings.get("automatic"):
+                send("status", level="ok", text="Ready. Automatic changes are off.")
+                continue
+            op = "apply"
+        elif kind == "settings":
+            old, settings = settings, msg["settings"]
+            op = next((k for k in ("restore", "apply", "check") if settings.get(k) != old.get(k)), None)
+            if not op:
+                send("status", level="ok", text="Automatic requests at sign-in are "
+                     + ("on." if settings.get("automatic") else "off."))
+                continue
+        else:
+            continue
+        if not signed_in:
+            send("status", level="warn", text="Sign in to Windows first.")
+        elif op == "restore" and settings.get("automatic"):
+            send("status", level="warn", text="Turn off automatic requests before restoring.")
+        else:
+            level, text = action(machine, op)
+            send("status", level=level, text=text)
+
+
+if __name__ == "__main__":
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as channel:
+        channel.connect(os.environ["GUESTHOUSE_PLUGIN_SOCKET"])
+        run(channel, os.environ["GUESTHOUSE_MACHINE"])

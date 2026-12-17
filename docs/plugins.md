@@ -2,46 +2,78 @@
 
 [Build a first plugin](../plugins/README.md) · [Install and use plugins](../plugins/GUIDE.md)
 
-A plugin is a program of its own that works beside a machine: a bridge for a device, a viewer, a tool
-that watches the machine start and stop. Anyone can write one, in any language.
-It runs in a process of its own, never inside Guesthouse, and asks Guesthouse for what it needs over a
-socket. This page is the whole contract: the folder, the manifest, what a plugin may ask for, the
-messages, and what Guesthouse does in the guest for it. [Headless](headless.md#plugins) has the
-commands, and `plugins/example` is a plugin to start from.
+The **Guesthouse plugin API** defines the manifest, settings, capabilities, lifecycle
+and guest payloads. The **link protocol** is the part that carries messages between
+a running plugin and Guesthouse. The API and the link each use version 1. A host
+release, an optional extension and a plugin package have their own versions.
 
-Only the Linux host runs plugins so far, and only for machines it starts itself: Proxmox's and
-libvirt's hooks start a machine's daemon and nothing else. The tests of the plugin host use stand-ins
-for QEMU, the guest's agent and the desktop. Validate driver behavior separately on the target guest.
+[Manifest](#the-manifest) · [Capabilities](#capabilities) · [Link protocol](#the-link) ·
+[Updates](#versions) · [CLI](headless.md#plugins)
+
+Choose the smallest integration that does what you need.
+
+| Goal | Package contents | Working example |
+|---|---|---|
+| Use a feature the host already implements | Settings for a supported host control. Omit `run` and use `capabilities = []`. | [NVIDIA GPU-PV](#nvidia-gpu-pv-controls-for-windows-on-linux) |
+| Respond to events or request live changes | A host program or `run = "external"`, plus the capabilities the program needs. | [Session status](../plugins/Windows/session-status/), [Linux scheduling](#linux-scheduling), [memory control](#optional-windows-memory-control) |
+| Install a Windows component | `guest-install`, a [Windows payload](#a-windows-payload) and its file hashes. Add a host program and `guest-port` only if you need that communication channel. | [Echo service](../plugins/example/) |
+
+A settings key by itself only stores a value. The host or the plugin must implement
+the behavior. Host programs can use any language that supports the link protocol.
+They run under the Linux user's account in a separate process.
+
+This fork runs plugins on the Linux host for machines it starts itself. The Proxmox
+and libvirt hooks only start the daemon. The test suite uses stand-ins for QEMU,
+the guest agent and the desktop. Verify driver behavior separately on the target guest.
 
 ## What a plugin is
 
-A folder named for the plugin's id, holding:
+Each package contains `plugin.toml`, any host program it declares and, when needed,
+a `guest/windows/` payload. Guesthouse stores the installed folder under the plugin ID.
+It searches the application's `plugins/` directory and the user's plugins under
+`$XDG_CONFIG_HOME/guesthouse/plugins/` (normally `~/.config/guesthouse/plugins/`).
+A user copy takes precedence over a bundled copy with the same ID.
 
-- `plugin.toml`, the manifest, which says what the plugin is and what it asks for;
-- a program for this PC, if it has one, anywhere in the folder;
-- `guest/windows/`, the files of its payload for a Windows guest, if it has one.
+**Choose ZIP** stages the archive in private storage for review. **Install and Turn On**
+installs the reviewed files and enables them for the selected machine. Cancel discards
+the staged files. The [CLI](headless.md#plugins) installs a folder or ZIP first and
+enables it separately. Use Store or Deflate, at most 4,096 files and 512 MiB unpacked,
+with no links. Put the manifest at the archive root or in one enclosing directory.
+The [packaging guide](../plugins/README.md#make-your-first-plugin) covers both layouts.
 
-Plugins come from two folders: the app's own `plugins/` in its program folder, and yours,
-`~/.config/guesthouse/plugins/`. One of yours takes the place of the app's with the same id. A folder
-that isn't a plugin is listed with the reason, and never stops the rest. The Plugins tab on a
-machine and `guesthouse-vm plugins install FOLDER` add one by copying its folder into
-yours, once its manifest is read and each file of its payload has the SHA-256 the manifest gives. A
-folder with a link in it is refused, as is one of more than 4096 files or 512 MiB.
+The user approves the requested capabilities together for one machine. Guesthouse
+saves the grant and the installed folder's SHA-256 in `plugins.json` beside
+`machine.json`. If the content changes during review, the user must review it
+again. See [Versions](#versions) for what persists across updates.
 
-**Choose ZIP** reads the package in private storage, checks its manifest and Windows hashes and shows
-the requested permissions for the selected machine. **Install and Turn On** copies the reviewed files
-and enables that exact content on this machine. Cancel discards the staged files. Files may be at the
-root or in a single enclosing directory. Use Store or Deflate. Keep an uncompressed copy for development.
-Extra Windows programs are provisioned on the next machine start. [Guide](../plugins/README.md).
+## Guest system selection
 
-A plugin runs on a machine only once you turn it on for that machine and say yes to what it asks for.
-The machine keeps what you agreed to in `plugins.json` beside `machine.json`, with the SHA-256 of the
-plugin's whole folder that what you read was made from. A plugin whose folder changes while you are
-asked asks again, and one whose folder has changed since, or that asks for more, waits for you to say
-yes again, so a plugin is never run as other files than the ones you saw. You agree to a plugin's
-capabilities all together: there is no saying yes to some.
+A package may declare a top-level `target = "windows"` before any TOML tables.
+Use `windows`, `linux`, `android` or `plain` for a specific guest system.
+Use `any` for a portable plugin.
+The target selects guests. It does not grant capabilities, choose the host OS,
+install software in the guest or change the link protocol. An older parser
+can reject an unknown key. Check for the per-package `target` field in the JSON
+listing before distributing packages that rely on this field.
+
+Guesthouse infers a Windows target from a Windows payload, the NVIDIA GPU-PV
+extension or the `virtual-media` permission. A conflicting declaration fails
+validation. For older catalog packages without these markers, Guesthouse
+recognizes published IDs. Other undeclared packages remain portable.
+The display name and download folder do not affect selection.
+
+The Plugins tab and `plugins list NAME` share the same filter. The host
+checks the target again when applying settings and starting companions.
+Each machine needs separate approval. Use `plugins list` without a
+machine name to inspect the whole library.
 
 ## The manifest
+
+This example shows a host program with a Windows payload. Replace the three
+placeholder digests with the SHA-256 of each built file before installation.
+Set `needs_guesthouse` to the oldest host release you have tested if the plugin
+requires a specific release. The [minimal example](../plugins/Windows/session-status/plugin.toml)
+needs only the events capability.
 
 ```toml
 api = 1
@@ -49,7 +81,6 @@ id = "pad-bridge"
 name = "Pad Bridge"
 description = "Gives the machine the pads plugged into this PC."
 version = "1.2.0"
-needs_guesthouse = "0.21.0"
 run = "bin/pad-bridge"
 capabilities = ["events", "guest-port", "guest-install", "usb-devices"]
 
@@ -81,9 +112,9 @@ firewall = ["bulk"]
 run_once = [{ program = "deps/driver-setup.exe", args = ["/S"], may_restart = true }]
 
 [guest.windows.sha256]
-"bin/bridge-service.exe" = "9f2c…"
-"bin/notify.exe" = "51ab…"
-"deps/driver-setup.exe" = "0c7e…"
+"bin/bridge-service.exe" = "0000000000000000000000000000000000000000000000000000000000000000"
+"bin/notify.exe" = "1111111111111111111111111111111111111111111111111111111111111111"
+"deps/driver-setup.exe" = "2222222222222222222222222222222222222222222222222222222222222222"
 ```
 
 A key Guesthouse doesn't know is refused with its name and line, and so is anything else that doesn't
@@ -97,12 +128,13 @@ is shown to you before you say yes.
   version to the next.
 - `name` is at most 40 characters and `description` at most 160, each one line.
 - `version` is the plugin's own, three numbers such as `1.2.0`. `needs_guesthouse` is the oldest
-  Guesthouse it works with, when that is newer than the first to speak its API. An older Guesthouse
-  lists it, and says why it won't turn it on.
+  Guesthouse it works with, when that is newer than the first to speak its API. Installation checks
+  this minimum before replacing an installed copy. A plugin already on disk that needs a newer host
+  stays listed with the reason it cannot run.
 - `run` is the program Guesthouse starts on this PC, a path in the folder in forward slashes, at most
   200 characters of letters, digits and `. _ -`. `external` means a program you start yourself, as
-  [below](#a-program-you-start-yourself). A plugin with no `run` has nothing on this PC, and then it
-  can only ask for `guest-install`.
+  [below](#a-program-you-start-yourself). Without `run`, the host can apply supported
+  settings or provision a Windows payload. Only `guest-install` can be requested in that case.
 - `capabilities` lists what it asks for, each a word from [the list](#capabilities), once.
 - `[[guest_port]]`, needed with `guest-port` and only with it: at most 8 ports, each a `name` of up to
   20 lowercase letters, digits and hyphens, and a `kind`, `serial` or `tcp`. A TCP port says which port
@@ -122,34 +154,46 @@ is shown to you before you say yes.
   toggle as `on` or `off`. Guesthouse keeps a machine's values in its `plugins.json`, and the app's in
   `~/.config/guesthouse/plugin-settings.json`, and a value is the row's default until one is set. A
   plugin of a running machine gets every value again in a `settings` message as soon as one changes.
+- [Buttons and manual USB controls](#optional-linux-plugin-controls) use machine-scoped
+  boolean settings. A manual USB control does not grant `usb-devices`.
 - `[guest.windows]`, needed with `guest-install` and only with it, is the payload, as
   [below](#a-windows-payload).
 
+A replacement ZIP can change the plugin's display name and the archive name.
+Keep the manifest ID stable across updates. A different ID identifies a separate
+plugin. Store user choices in the host settings or the plugin data directory
+outside the install tree. Reinstallation requires a fresh grant. Use the reset
+action in the plugin panel or `guesthouse-vm plugins reset MACHINE PLUGIN --yes`
+to return to defaults.
+
 ## Capabilities
 
-Each is something Guesthouse does for the plugin, with its own checks. None hands out what Guesthouse
-keeps to itself: the guest's agent or its token, the helpers' keys, QEMU's monitor, a machine's files or
-the daemon's environment. The second column is what you read before you say yes, after the plugin's
-name.
+Declare permissions in the manifest. Check the host's `granted` list before using
+them. The host validates each request for the current machine. These permissions
+govern the plugin API. The host program also has the access of its Linux user.
 
-| Capability | What you read | What Guesthouse does |
+| Capability | User-facing scope | What Guesthouse does |
 |---|---|---|
 | `events` | sees when the machine starts, restarts and stops | sends the events it subscribes to |
 | `watch-screen` | sees the guest's screen | hands it a connection to the machine's mirror |
 | `guest-port` | can talk to its own program in the guest | makes its ports at each start and hands them over |
 | `guest-install` | installs its own program in Windows | installs its payload, keeps it current and takes it out |
 | `adjust-memory` | can change the Windows memory budget on this machine | reads memory reports and requests bounded adjustments |
+| `schedule-vcpus` | can switch this machine's virtual CPUs to Linux batch scheduling and restore them | changes eligible vCPU threads while connected |
+| `schedule-io` | can lower this machine's disk worker priority on Linux and restore it | changes eligible QEMU worker threads while connected |
 | `move-vcpus` | moves the machine's virtual CPUs between this PC's cores | moves them as `guesthouse-vm pin` does |
+| `virtual-media` | can supply a virtual microphone and camera to the Windows guest | creates a session-scoped [media channel](#virtual-media-on-linux) for each selected kind |
 | `usb-devices` | gives the machine USB devices from its list, and takes them back | lists, attaches and detaches the devices its list matches |
 | `show-screen` | opens the machine's screen, and can make it fill a monitor | starts the screen, or brings it forward, filling a monitor if asked |
 
-Before them, you read that the plugin's program runs as you and can do anything you can, and that what
-you allow is what Guesthouse hands it, not a limit on what the program can do on this PC. The ports,
-the devices and everything the payload runs are listed by name. Only `guest-install` works without a
-program; every other capability is used by asking over the socket.
+The review lists declared ports, USB devices and Windows programs. Only
+`guest-install` works without a host program. Each other capability maps to
+one or more [requests](#plugin-requests) over the link.
 
-The list only grows. A word this Guesthouse doesn't know is refused with that word, never dropped, so a
-plugin made for a newer Guesthouse says so instead of running with less.
+An unknown capability or manifest key causes validation to fail. To keep an
+older package usable, ship a separate variant when it needs extra permissions.
+[PC Workspace](../plugins/Windows/shared-cpu/README.md#dynamic-ram-handler)
+does this for `adjust-memory`.
 
 ## The program and its lifecycle
 
@@ -180,7 +224,7 @@ first import.
 What the program prints, on both outputs, is the plugin's log,
 `~/.local/state/guesthouse/plugin-logs/MACHINE/ID.log`, held to 1 MiB by keeping its start and its
 newest lines. Each start of the machine begins a new one and keeps the last beside it as `ID.log.old`.
-The Plugins tab's Log button and `guesthouse-vm plugins logs` show it.
+Use **Log** in the Plugins tab or `guesthouse-vm plugins logs MACHINE PLUGIN` to read it.
 
 When the machine stops, Guesthouse tells a plugin that subscribed to `stopped`, and closes its link;
 when the plugin is turned off, it closes the link. The program then has a second to end by itself,
@@ -218,17 +262,17 @@ plugin's place while its own starts again: a helper the program starts in a new 
 session can't connect. A connection says who it is within five seconds or is closed, and a plugin has
 one link at a time.
 
-The plugin speaks first:
+The plugin opens the exchange with one packet.
 
 ```json
 {"t":"hello","v":1,"plugin":"pad-bridge"}
 ```
 
-`plugin` must be the id the socket is for. Guesthouse answers with its own hello, and sends nothing,
-not even that, before:
+`plugin` must be the id the socket is for. Guesthouse checks the ID and link version
+before replying. The response for the example above could look like this.
 
 ```json
-{"granted":["events","guest-port"],"key":"k3y","machine":{"id":"games","name":"Games","os":"windows"},"plugin":"pad-bridge","settings":{"pads":"auto"},"t":"hello","v":1}
+{"granted":["events","guest-port","guest-install","usb-devices"],"key":"example-only","machine":{"id":"games","name":"Games","os":"windows"},"plugin":"pad-bridge","settings":{"pads":"auto"},"t":"hello","v":1}
 ```
 
 - `machine.os` is `windows`, `ubuntu`, `macos`, `android` or `plain`.
@@ -238,28 +282,35 @@ not even that, before:
 - `key` is there for a plugin with a payload in the guest: a key that is new at each start, which the
   guest keeps too, [below](#a-windows-payload).
 
-A request carries an `id`, a whole number the plugin picks, and its answer the same `id`, with `ok`.
-When `ok` is false, `error` says why in words a person can read; a refusal never ends the link, and the
-plugin may ask again. A request for a capability you didn't grant is refused, as is one the plugin's
-manifest doesn't allow, such as a port it doesn't declare or a device off its list.
+Each answer echoes the unsigned integer `id` of its request. An answer with
+`ok = false` includes a readable `error`. The link stays open after a refusal.
+Guesthouse can refuse requests for missing grants, undeclared ports or USB
+devices outside the manifest's list.
 
-What a plugin sends:
+### Plugin requests
 
-| `t` | Fields | What it is |
-|---|---|---|
-| `hello` | `v`, `plugin` | first, and once |
-| `status` | `level` (`ok`, `warn` or `error`), `text` | a line for the plugin's row, cut to 200 characters and shown as plain text |
-| `subscribe` | `id`, `kinds` | the events to send from now on, by name. Those that hold now come at once. |
-| `watch-screen` | `id` | the machine's mirror |
-| `guest-port` | `id`, `name` | one of its guest ports |
-| `memory-status` | `id` | read the current driver report and renew this controller's lease |
-| `memory-target` | `id`, `mib` | request an absolute memory budget in MiB |
-| `move-vcpus` | `id`, `to` | `vcache`, `other`, `all` or this PC's CPUs, such as `0-7,16-23`, as `guesthouse-vm pin` takes them |
-| `usb-list` | `id` | the devices plugged in that its list matches |
-| `usb-attach`, `usb-detach` | `id`, `device` | a device by the id `usb-list` gives, such as `usb-2-9` |
-| `show-screen` | `id`, `fullscreen`, and `output` with `fullscreen` | opens the machine's screen, or brings it forward, filling the monitor of that connector's name, such as `DP-1`, or the one it is on |
+Use a fresh numeric `id` for each outstanding request and match it to the
+corresponding answer. A status update and the initial hello have no request ID.
 
-What Guesthouse sends:
+| `t` | Required capability | Fields | What it is |
+|---|---|---|---|
+| `hello` | — | `v`, `plugin` | first, and once |
+| `status` | — | `level` (`ok`, `warn` or `error`), `text` | a line for the plugin's row, cut to 200 characters and shown as plain text |
+| `subscribe` | `events` | `id`, `kinds` | the events to send from now on, by name. Those that hold now come at once. |
+| `watch-screen` | `watch-screen` | `id` | the machine's mirror |
+| `guest-port` | `guest-port` | `id`, `name` | one of its guest ports |
+| `memory-status` | `adjust-memory` | `id` | read the current driver report and renew this controller's lease |
+| `memory-target` | `adjust-memory` | `id`, `mib` | request an absolute memory budget in MiB |
+| `schedule-vcpus` | `schedule-vcpus` | `id`, `background` | `true` requests Linux batch scheduling for eligible vCPUs, `false` releases it |
+| `schedule-io` | `schedule-io` | `id`, `background` | `true` requests best-effort I/O priority 7 for eligible workers, `false` releases it |
+| `move-vcpus` | `move-vcpus` | `id`, `to` | `vcache`, `other`, `all` or this PC's CPUs, such as `0-7,16-23`, as `guesthouse-vm pin` takes them |
+| `media-open` | `virtual-media` | `id`, `kind`, `name`, `serial` | on success, a stream socket in one file descriptor |
+| `media-close` | `virtual-media` | `id`, `kind` | removes this link’s device of that kind |
+| `usb-list` | `usb-devices` | `id` | the devices plugged in that its list matches |
+| `usb-attach`, `usb-detach` | `usb-devices` | `id`, `device` | a device by the id `usb-list` gives, such as `usb-2-9` |
+| `show-screen` | `show-screen` | `id`, `fullscreen`, and `output` with `fullscreen` | opens the machine's screen, or brings it forward, filling the monitor of that connector's name, such as `DP-1`, or the one it is on |
+
+### Host messages
 
 | `t` | Fields | What it is |
 |---|---|---|
@@ -273,6 +324,56 @@ The events, in the order a start, a restart and a stop go through them: `qemu-up
 start ran QEMU again, as it can while it sets the machine up), `agent-ready`, `start-finished`,
 `guest-restarting`, `signed-in`, `nobody-signed-in`, `stopping` and `stopped`, whose `reason` says why
 in words.
+
+### Virtual media on Linux
+
+Run `guesthouse-vm plugins list --json` and check for
+`host_controls.virtual_media = 1`. This means the Linux host supports the
+`virtual-media` permission. Each machine still requires user approval.
+The running [QEMU build](../qemu/README.md#usb-capture-on-a-linux-host) must
+also include the `guesthouse-usb-mic` and `guesthouse-usb-camera` models.
+
+At startup the machine has no virtual microphone or camera attached.
+[Virtual USB](../plugins/Windows/virtual-usb/) lets the user choose a Linux
+source. A successful `media-open` request attaches the corresponding device
+to Windows. Linux keeps the physical device.
+
+Use `mic` or `camera` for `kind`, a plain display name of 1–63 characters for
+`name` and an opaque identifier of 1–48 ASCII letters or digits for `serial`.
+Avoid exposing host paths and hardware serial numbers. Read the stream socket
+for ASCII `1` to start capture and `0` to stop. Send raw mono 48 kHz signed
+16-bit little-endian PCM or 640 × 480 YUY2 video at 30 frames per second.
+On EOF, stop capture and close the socket. Use `media-close` to revoke a
+selection during the session. Guesthouse also removes the devices when the
+plugin link closes.
+
+For example, after the hello exchange and explicit selection, send the
+first packet and wait for the second with one attached descriptor.
+Only supply frames while the stream requests them. On disconnect, stop
+the producer, close the descriptor and send the third packet. Check the
+matching answer before selecting another camera.
+
+```jsonl
+{"t":"media-open","id":17,"kind":"camera","name":"Office camera","serial":"GHCamera01"}
+{"t":"answer","id":17,"ok":true,"fds":1}
+{"t":"media-close","id":18,"kind":"camera"}
+{"t":"answer","id":18,"ok":true}
+```
+
+This is an additive API 1 feature. Keep `api = 1` and the link hello at
+`v = 1`. Use a Windows target and request only `virtual-media` for this
+feature. Older hosts reject the unknown permission. The Linux build must
+include the [capture patch](../qemu/README.md#usb-capture-on-a-linux-host).
+Each machine can have at most one lease of each kind. The owning link
+controls removal. The host supplies fixed USB model and channel IDs.
+Closing the link revokes the stream even if a descriptor was duplicated.
+Use the [plugin guide](../plugins/GUIDE.md#share-a-microphone-or-camera-with-windows)
+for capture behavior and compatibility.
+
+Head tracking for the Linux viewer uses a separate `events` companion.
+Selecting a game never grants permission to capture an input. The [game
+profile guide](../plugins/GUIDE.md#use-head-tracking-with-windows-games)
+describes the local pose path and how to end a session.
 
 ### Optional Windows memory control
 
@@ -343,10 +444,11 @@ When Windows stops reporting its visible RAM, the host pauses adjustments and re
   user can't open is refused with where to fix that. Attaching what is attached, or detaching what
   isn't, is done. What a plugin attached stays attached when the plugin ends, until the machine stops.
 
-Guesthouse does one request at a time, on one thread for all of a machine's plugins.
-`guest-port`, `watch-screen`, `move-vcpus`, `memory-status`, `memory-target`, `show-screen` and the `usb-` requests count towards at most 30 a minute
-for each plugin; past that they are refused until a minute has gone. A plugin that stops reading, so
-that its socket fills, loses its link, as does one that sends a packet longer than 64 KiB.
+The host handles requests serially for a machine. Each plugin can make up to
+30 authorized requests in a rolling minute, including scheduling and memory
+operations. `subscribe` is exempt. The host refuses further requests until
+space opens in that window. Keep reading replies and events even when idle.
+A full socket or a packet over 64 KiB can close the link.
 
 A packet that can't be read is refused when it has an `id` to answer, and logged either way. A request
 of a type this Guesthouse doesn't know is refused with its name; a message without an `id` of a type it
@@ -376,17 +478,10 @@ the serial port.
 
 ## A Windows payload
 
-```toml
-[guest.windows]
-version = "1.2.0"
-service = "bin/bridge-service.exe"
-session = "bin/notify.exe"
-firewall = ["bulk"]
-run_once = [{ program = "deps/driver-setup.exe", args = ["/S"], may_restart = true }]
-
-[guest.windows.sha256]
-"bin/bridge-service.exe" = "9f2c…"
-```
+The [manifest example](#the-manifest) shows a complete `[guest.windows]` section.
+Put the built files under `guest/windows/`. Use paths relative to that directory
+in `[guest.windows.sha256]`. The [example build script](../plugins/example/pack.sh)
+computes the digest after building its service.
 
 - `version` is the payload's own.
 - `service` runs as a Windows service, `GuesthousePlugin_ID`, started with Windows and again after 5,
@@ -427,18 +522,104 @@ files by their .sys, .inf or .cat names and warns about persistent changes from 
 file name cannot establish what an installer contains. The warning does not verify signatures or
 grant a plugin a kernel interface.
 
+## Linux scheduling
+
+Choose `move-vcpus` for CPU placement. To reduce competition with Linux tasks
+without changing placement, request one or both scheduling permissions. This
+complete example accepts a connection from a program started by the user.
+
+```toml
+api = 1
+id = "batch-controller"
+name = "Background work"
+version = "1.0.0"
+run = "external"
+capabilities = ["schedule-vcpus"]
+```
+
+Connect to the [machine's socket](#a-program-you-start-yourself), send
+`{"t":"hello","v":1,"plugin":"batch-controller"}` and verify the host's reply.
+When `granted` includes `schedule-vcpus`, send one packet.
+
+```json
+{"t":"schedule-vcpus","id":1,"background":true}
+```
+
+Wait for an answer such as `{"t":"answer","id":1,"ok":true}`. If `ok` is false,
+show the returned `error` and keep the previous UI state. To release the change
+while still connected, send the following request and check its answer.
+
+```json
+{"t":"schedule-vcpus","id":2,"background":false}
+```
+
+| Permission and request | Eligible threads | Effect of `background = true` |
+|---|---|---|
+| `schedule-vcpus` | Normal KVM or TCG vCPU threads | Linux `SCHED_BATCH` scheduling |
+| `schedule-io` | Eligible named QEMU workers with default or best-effort I/O priority | Best-effort I/O priority 7 |
+
+To request `schedule-io`, declare it in the manifest and verify the grant.
+Use the same boolean and a new ID. The host identifies the running machine and its existing workers.
+A later request can include newly created threads. A plugin cannot supply a
+PID, arbitrary policy, system command or kernel module through this API.
+The effect depends on the Linux scheduler and storage stack.
+
+One connection controls each policy at a time. On release, normal disconnect
+or disable, the host tries to restore each live worker whose policy still
+matches the applied value. It leaves later changes alone. Abrupt termination
+of the host can prevent cleanup. After reconnecting, check the grants and
+request the desired policy again.
+
 ## Versions
 
-- `api` in the manifest is the version of the plugin API. A plugin for another is refused, saying
-  both.
-- `v` in both hellos is the link's version, 1 today. It goes up with any change to a message's bytes,
-  and each side refuses a hello of another version: Guesthouse drops the connection and logs both
-  numbers, and a plugin should end with a word in its log. A message type, an event or a field the
-  other side never asked for doesn't come, so new ones come without a new version, and a plugin passes
-  over a field it doesn't know.
-- `version` is the plugin's, and `needs_guesthouse` the Guesthouse it needs. `[guest.windows]` has its
-  own `version`, though any change to the payload installs it again.
-- Capabilities are only ever added.
+| Field | Meaning | Compatibility rule |
+|---|---|---|
+| Manifest `api` | Plugin API version | This build accepts `1`. An unknown version fails before other manifest checks. |
+| Hello `v` | Link protocol version | Both peers use `1`. A version mismatch ends the handshake. |
+| `version` | Plugin package release | Keep the ID stable. Increase the package version when distributing a change. |
+| `needs_guesthouse` | Optional minimum host release | A folder or ZIP requiring a newer build is rejected before replacement. |
+| `[guest.windows].version` | Windows payload release | The host also checks the payload declaration and hashes at startup. |
+| `virtual-media` | Optional API 1 permission | Check [host support](#virtual-media-on-linux) and the running QEMU's [USB capture models](../qemu/README.md#usb-capture-on-a-linux-host). |
+| `nvidia_gpu_pv` | Optional host extension version | Check [host support](#nvidia-gpu-pv-controls-for-windows-on-linux) separately. |
+
+### Updating an installation
+
+- **Host only.** Keep the user plugin directory, application settings and machine
+  folder. An unchanged compatible package keeps its enabled state, grants and
+  saved values. A user copy takes priority over a bundled copy with the same ID.
+- **Plugin files or permissions.** Changes to the installed file contents, relative
+  paths or executable flags affect the folder digest. Replacing a bundled package
+  can also change it. A changed digest or additional permissions require fresh
+  approval for each machine. Store mutable data in `GUESTHOUSE_PLUGIN_STATE`.
+- **Settings.** Preserve keys, types, scopes and existing choices. Guesthouse
+  uses the declared default when a saved value no longer fits. The plugin should
+  read all current values from each new hello.
+- **Disable or remove.** Disabling keeps the grant and stops the program. Removing
+  a user plugin revokes its grants and retains preferences for reinstallation.
+  Use **Restore original settings** to reset preferences. See
+  [Windows payload cleanup](#a-windows-payload) for installer side effects.
+
+### Checking an API change
+
+Keep the version 1 examples readable and preserve the meaning of existing requests.
+Add new behavior through an explicit capability or versioned extension. A plugin
+should ignore unfamiliar optional fields in replies. Manifest validation is strict.
+New host operations require a host implementation before a ZIP can use them.
+
+Run these checks from the repository root. They cover the catalog manifests, prior
+message bytes, saved grants, replacement checks and the Linux plugin host.
+
+```sh
+cargo test --locked -p guesthouse-plugins-core
+cargo test --locked -p guesthouse-app-core --lib plugin
+```
+
+For a release check, install an older plugin on a disposable machine, approve it
+and change a setting. Upgrade only Guesthouse. Check
+`guesthouse-vm plugins list MACHINE --json` for the same values, `enabled = true`, and null `waits` and `unfit`.
+Then try a package requiring a newer host and verify the original still works.
+Finally, replace it with a compatible changed package and verify it waits for
+approval before running.
 
 ## What a plugin can and can't do
 
@@ -470,3 +651,73 @@ The fork supports two additional per-machine rows, both with a boolean value and
 - `kind = "usb"` expands the host's manual USB controls. The user operates them
   directly, including any permission prompts. The companion learns only the
   expanded state. It receives no device control capability or inventory from this row.
+
+## NVIDIA GPU-PV controls for Windows on Linux
+
+A settings-only plugin can request the versioned host extension below. The
+[example plugin](../plugins/Windows/nvidia-api/plugin.toml) exposes all four
+controls. Other packages can expose any nonempty subset.
+
+```toml
+api = 1
+nvidia_gpu_pv = 2
+id = "shared-graphics"
+name = "Shared graphics"
+version = "1.0.0"
+capabilities = []
+
+[[setting]]
+key = "nvidia_adapter"
+kind = "text"
+label = "Shared NVIDIA GPU at next full start"
+default = "Machine setting"
+
+[[setting]]
+key = "report_board_ids"
+kind = "toggle"
+label = "Report board IDs at next full start"
+default = false
+```
+
+The extension version is independent of the plugin API and package version.
+Check `guesthouse-vm plugins list --json` for `host_controls.nvidia_gpu_pv`
+at least as high as the requested extension. Version 2 accepts version 1
+manifests. Only version 2 supports `report_board_ids`. Use the v2 host and
+daemon together. A missing field means the host needs an update. Older parsers
+reject the new top-level field before installation. Hosts supporting this
+extension still accept unchanged API 1 manifests and the two existing switches
+of the original `nvidia-api` package. Changed files require fresh consent.
+
+The host owns validation, preflight, GPU selection, driver file verification,
+label changes and restoration. The first deployment includes the Linux host,
+viewer and matching Windows resources. A ZIP may then change its version,
+description, labels and selection of supported controls without rebuilding the
+host. Additional operations require a host extension. This contract accepts
+neither a program nor a guest payload and grants no capabilities. It accepts
+only the following machine-scoped settings.
+
+| Key | Kind and default | Effect on a full start |
+|---|---|---|
+| `nvidia_adapter` | text, `Machine setting` | The GUI renders a selector. The CLI accepts either the default or a listed address from `nvidia_adapters` in `plugins list MACHINE --json`. |
+| `native_nvapi` | toggle, false | Request the host's verified restoration of the current NVIDIA package's 64-bit NVAPI. This can affect DLSS. |
+| `display_model` | toggle, false | Display the actual backing model on the virtual display in Device Manager. The host preserves the original friendly name. |
+| `report_board_ids` | toggle, false | Version 2. Return the selected card's subsystem vendor and board ID for the physical adapter query. |
+
+The daemon reads the two numbers from the GPU it opens. Neither the plugin
+nor the machine file supplies an ID. Missing board data keeps the existing
+response. The virtual PCI device, DXGI adapter and driver selection stay the
+same. Disabling the switch takes effect on the next full start.
+
+Only installed NVIDIA GPU-PV Windows images qualify. The host validates the
+address when setting it and again before boot against supported, present
+entries from `same_maker_choices`. Missing cards and conflicting explicit
+addresses stop startup with an actionable error. The default abstains. A
+toggle is requested when at least one eligible, enabled and consented package
+explicitly enables it. A full start takes one snapshot of these preferences
+before checking VRAM, preparing the daemon and updating Windows. Changes during
+the session take effect at the next full start.
+
+The selection leaves Setup and the saved machine configuration intact. Turning
+off or removing every requesting plugin restores the usual card and DLSS
+settings and lets the host restore a recorded display label on the next full
+start. The host retains the virtual render driver's PCI binding and signatures.

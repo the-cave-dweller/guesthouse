@@ -116,7 +116,8 @@ pub fn open(path: &Path) -> Result<Package> {
     if folder != temp.path() && fs::read_dir(temp.path())?.count() != 1 {
         return Err(Failure::new("Include just one plugin folder per ZIP."));
     }
-    let manifest = Manifest::parse(&fs::read_to_string(file)?)?;
+    let mut manifest = Manifest::parse(&fs::read_to_string(file)?)?;
+    manifest.read_requirements(&folder)?;
     if let Run::Program(program) = manifest.run() {
         let executable = folder.join(program);
         if !executable.is_file() {

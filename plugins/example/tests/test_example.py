@@ -203,7 +203,10 @@ class Pack(unittest.TestCase):
             self.assertEqual((plugin / "plugin.toml").read_text(), wanted)
             self.assertEqual((plugin / "bin" / "example").read_bytes(), PROGRAM.read_bytes())
             self.assertTrue(os.access(plugin / "bin" / "example", os.X_OK))
-            self.assertEqual(sorted(path.name for path in plugin.iterdir()), ["bin", "guest", "plugin.toml"])
+            self.assertEqual((plugin / "LICENSE").read_bytes(), (EXAMPLE / "LICENSE").read_bytes())
+            self.assertEqual(
+                sorted(path.name for path in plugin.iterdir()), ["LICENSE", "bin", "guest", "plugin.toml"]
+            )
 
 
 if __name__ == "__main__":

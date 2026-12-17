@@ -252,9 +252,13 @@ impl<B: Backend, M: GuestMemory> Session<B, M> {
             }
             AdapterQuery::DESCRIPTION => description_answer(&facts.name, query.size, out),
             AdapterQuery::PHYSICAL_ADAPTER_COUNT => put_u32(out, 1),
-            AdapterQuery::PHYSICAL_ADAPTER_IDS => {
-                physical_adapter_ids(facts.card.vendor, facts.card.device, facts.card.revision, out)
-            }
+            AdapterQuery::PHYSICAL_ADAPTER_IDS => physical_adapter_ids(
+                facts.card.vendor,
+                facts.card.device,
+                facts.card.revision,
+                self.backend.pci_subsystem(),
+                out,
+            ),
             AdapterQuery::DIRECT_FLIP | AdapterQuery::CONSOLE_CAPS => pad_to(out, STATUS_SIZE + query.size),
             AdapterQuery::REGISTRY => return self.registry_answer(query.data, out),
             kind if ZERO_ANSWERS.contains(&kind) => pad_to(out, STATUS_SIZE + query.size),
