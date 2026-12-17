@@ -43,7 +43,9 @@ git -C "$root" archive HEAD | tar -x -C "$temp/source"
     install -Dm755 "$CARGO_TARGET_DIR/release/guesthouse-screen" "$temp/app-fit/bin/guesthouse-screen"
 )
 cc -std=c11 -O2 "$here/personal.c" -o "$temp/app-fit/bin/personal" $(pkg-config --cflags --libs fuse3)
-install -m644 "$here/bin/"{plasma.py,defaults.py,picker.py,file_types.py,visibility.py,controls.py,notices.py,panel.py,monitor.py,selection.py,folders.py,icons.py,places.py,drag.py,Windows.qml} "$temp/app-fit/bin/"
+install -m644 "$here/bin/"{plasma.py,plasma_host.py,plasma_handlers.py,defaults.py,picker.py,file_types.py} \
+    "$here/bin/"{visibility.py,controls.py,notices.py,panel.py,monitor.py,selection.py,folders.py} \
+    "$here/bin/"{icons.py,places.py,drag.py,Windows.qml} "$temp/app-fit/bin/"
 install -m755 "$here/bin/host" "$temp/app-fit/bin/"
 install -m644 "$here/plugin.toml" "$here/requirements.toml" "$here/LICENSE" "$temp/app-fit/"
 mkdir -p "$out"
