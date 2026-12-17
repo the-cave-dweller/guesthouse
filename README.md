@@ -4,7 +4,9 @@
 
 # Guesthouse Plugin Fork
 
-[Linux plugin guide](plugins/GUIDE.md) · [Build this fork](plugins/BUILD.md) · [Windows guests](plugins/Windows/) · [macOS guests](plugins/Apple/)
+[Use plugins](plugins/GUIDE.md) · [Create a plugin](plugins/README.md#make-your-first-plugin) · [Plugin API](docs/plugins.md) · [Build the fork](plugins/BUILD.md)
+
+[Windows guests](plugins/Windows/) · [macOS guests](plugins/Apple/) · [Compatibility](plugins/GUIDE.md#find-a-plugin-for-your-machine) · [Troubleshooting](plugins/GUIDE.md#troubleshoot-a-plugin)
 
 This fork adds an optional plugin catalog on Linux. Get the [Linux preview and plugin ZIPs](https://github.com/the-cave-dweller/guesthouse/releases) or build this fork's main branch. See the [installation instructions](plugins/GUIDE.md#install-the-linux-preview). The Guesthouse downloads, checks and releases linked below belong to the upstream project.
 

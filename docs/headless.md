@@ -196,6 +196,8 @@ in the second with a machine ID to list packages for its system, including porta
 | `plugins[].machine` | `enabled`, `waits`, `unfit`, effective `settings` and `log` for the selected machine |
 | `plugins[].machine.socket` | Socket path when the running host provides it. Runtime fields can also include `state`, `connected`, `reason` and `status`. |
 
+A Windows-only plugin is absent from a Mac's list even if installed. Compare the machine list with the complete library before reinstalling. When an approved plugin protects a [host setting](plugins.md#host-setting-requirements), conflicting `set` commands report which plugin needs it. Turn off the dependent option or plugin on that VM first.
+
 If a plugin does not start, check `problems` first. A non-null `unfit` explains
 a compatibility or folder issue. A non-null `waits` explains which approval
 is missing. A settings-only plugin can apply preferences without a live socket.
@@ -207,7 +209,7 @@ guesthouse-vm plugins install ZIP_OR_FOLDER
 guesthouse-vm plugins enable NAME PLUGIN
 ```
 
-Use a folder path or a ZIP path for `FOLDER`. Use the plugin ID for `PLUGIN`.
+Replace `ZIP_OR_FOLDER` with the path to a ZIP or an unpacked plugin folder. Use the plugin ID for `PLUGIN`.
 Guesthouse validates the manifest, minimum host version and declared Windows
 file hashes before replacing a user copy under `~/.config/guesthouse/plugins/`.
 A user copy takes priority over a bundled plugin with the same ID.
@@ -240,8 +242,10 @@ package digest or additional permissions trigger another review. See the
 - `plugins disable NAME PLUGIN` stops the program for this machine and keeps
   the grant. Use `plugins enable NAME PLUGIN` to turn it on again.
 - `plugins remove PLUGIN` requests confirmation. Add `--yes` to remove the
-  user copy from all machines and clear saved settings. Bundled plugins
-  remain installed and can be disabled per machine.
+  user copy and revoke approval on all machines. Saved preferences remain
+  available for a compatible reinstall. To reset options, use **Restore Original
+  Settings** in the [Plugins tab](../plugins/GUIDE.md#update-or-remove-a-plugin)
+  before removal. Bundled plugins can be disabled per machine.
 
 A plugin using `run = "external"` connects to the socket reported for the
 running machine and sends the [versioned hello](plugins.md#the-link).

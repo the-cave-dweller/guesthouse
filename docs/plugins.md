@@ -7,6 +7,8 @@ and guest payloads. The **link protocol** is the part that carries messages betw
 a running plugin and Guesthouse. The API and the link each use version 1. A host
 release, an optional extension and a plugin package have their own versions.
 
+[Guest selection](#guest-system-selection) · [Host settings](#host-setting-requirements) · [Private components](#private-components) · [Diagnostics](#diagnostics)
+
 [Manifest](#the-manifest) · [Capabilities](#capabilities) · [Link protocol](#the-link) ·
 [Updates](#versions) · [CLI](headless.md#plugins)
 
@@ -32,8 +34,8 @@ The default branch includes the full catalog and the Linux host extensions below
 
 | Build | What it provides |
 | --- | --- |
-| [Core API and Linux runtime](https://github.com/the-cave-dweller/guesthouse/tree/review/plugins-core-v1/docs/plugins.md) | Strict API 1, ZIP review, per-machine consent, link v1, settings, the Linux CLI and Plugins tab, diagnostics and a single example. Its six permissions are `events`, `watch-screen`, `guest-port`, `move-vcpus`, `usb-devices` and `show-screen`. |
-| [Windows provisioning](https://github.com/the-cave-dweller/guesthouse/tree/review/plugins-guest-install/docs/plugins.md) | The same interface plus `guest-install` for an approved Windows payload. |
+| [Core API and Linux runtime](https://github.com/the-cave-dweller/guesthouse/blob/review/plugins-core-v1/docs/plugins.md) | Strict API 1, ZIP review, per-machine consent, link v1, settings, the Linux CLI and Plugins tab, diagnostics and a single example. Its six permissions are `events`, `watch-screen`, `guest-port`, `move-vcpus`, `usb-devices` and `show-screen`. |
+| [Windows provisioning](https://github.com/the-cave-dweller/guesthouse/blob/review/plugins-guest-install/docs/plugins.md) | The same interface plus `guest-install` for an approved Windows payload. |
 | Full fork on `main` | Both layers plus the catalog, guest targeting, optional Linux controls, scheduling, memory, paired virtual media and additional settings. |
 
 A Windows or macOS **guest** can run under a Linux host. The Plugins tab is currently available only on Linux hosts. A shared link version does not imply that every host understands every manifest extension. Omit optional fields the target parser does not support. Keep your application protocol in your own program and use a declared guest port when it needs to talk to a guest helper.
@@ -78,7 +80,10 @@ again. See [Versions](#versions) for what persists across updates.
 
 A package may declare a top-level `target = "windows"` before any TOML tables.
 Use `windows`, `macos`, `linux`, `android` or `plain` for a specific guest system.
-Use `any` for a portable plugin.
+Use `any` for a portable plugin. The field takes a single string. A Windows-only ZIP selected from a Mac's Plugins tab produces a notice before approval. Already installed packages for another system are hidden from the selected machine's list.
+
+Both [review branches](#choosing-a-host) use a smaller, strict manifest and reject `target`. A portable program can read `machine.os` from the link hello there. The greeting uses `ubuntu` for an Ubuntu machine. In this fork the corresponding manifest target is `linux`.
+
 The target selects guests. It does not grant capabilities, choose the host OS,
 install software in the guest or change the link protocol. An older parser
 can reject an unknown key. Check for the per-package `target` field in the JSON
@@ -94,6 +99,38 @@ The Plugins tab and `plugins list NAME` share the same filter. The host
 checks the target again when applying settings and starting companions.
 Each machine needs separate approval. Use `plugins list` without a
 machine name to inspect the whole library.
+
+## Host setting requirements
+
+On this fork, an optional `requirements.toml` sits beside `plugin.toml`. The review screen explains each rule before approval. A change to this file changes the package digest. The host evaluates the rules for the selected machine while the approved plugin is enabled, even when its companion is stopped.
+
+| `key` | Change blocked while the requirement applies |
+|---|---|
+| `app-windows` | Turning off App Windows on a Windows machine. The package must target Windows or all systems. |
+| `share` | Disconnecting or replacing the existing shared folder. |
+| `writable-share` | Disconnecting or replacing the folder, or changing it to read-only. |
+
+The [Plasma plugin](../plugins/Windows/app-fit/requirements.toml) requires App Windows throughout its use and protects the shared folder only for specific features.
+
+```toml
+[[requirement]]
+key = "app-windows"
+
+[[requirement]]
+key = "writable-share"
+when = "plasma_defaults"
+
+[[requirement]]
+key = "share"
+when = "large_files"
+```
+
+- Use a regular file up to 8 KiB with 1 to 24 `[[requirement]]` entries. Each combination of `key` and `when` must be unique.
+- Omit `when` for an unconditional requirement. Otherwise it must name a `toggle` in the same plugin's manifest. Its effective value must be true for the rule to apply.
+- Guesthouse checks conflicting changes in the UI and on save, including changes made through the CLI. A missing prerequisite can still be configured. The last dependent feature must be off before a conflicting change can be saved.
+- A rule grants no extra access and never edits the machine's preferences. Only the three keys above are supported. Hosts without this fork extension can ignore the file. A companion should still handle missing prerequisites.
+
+[Author a conditional requirement](../plugins/README.md#declare-a-requirement) · [Unlock a setting](../plugins/GUIDE.md#why-a-setting-is-locked)
 
 ## The manifest
 
@@ -616,6 +653,8 @@ request the desired policy again.
 | `version` | Plugin package release | Keep the ID stable. Increase the package version when distributing a change. |
 | `needs_guesthouse` | Optional minimum host release | A folder or ZIP requiring a newer build is rejected before replacement. |
 | `[guest.windows].version` | Windows payload release | The host also checks the payload declaration and hashes at startup. |
+| `target` | Guest selection in the fork | [One guest system or all systems](#guest-system-selection). Check for `target` in a package listing. |
+| `requirements.toml` | Optional package file in the fork | [Protect specific settings](#host-setting-requirements) after approval. |
 | `virtual-media` | Optional API 1 permission | Check [host support](#virtual-media-on-linux) and the running QEMU's [USB capture models](../qemu/README.md#usb-capture-on-a-linux-host). |
 | `macos` | Optional Linux extension for installed macOS guests | Check [macOS host controls](#macos-plugins-on-linux). |
 | `nvidia_gpu_pv` | Optional host extension version | Check [host support](#nvidia-gpu-pv-controls-for-windows-on-linux) separately. |

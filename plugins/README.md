@@ -23,6 +23,9 @@ See the [compatibility table](../docs/plugins.md#versions) before publishing an 
 
 | Feature | Where to start |
 |---|---|
+| Guest compatibility and per-machine activation | [Choose a guest system](#choose-a-guest-system) |
+| Settings that must stay available while a feature is on | [Declare a requirement](#declare-a-requirement) |
+| Private libraries, helpers and data | [Bundle private dependencies](#bundle-private-dependencies) |
 | Session events and settings | [First plugin](#make-your-first-plugin) and [request permissions](../docs/plugins.md#plugin-requests) |
 | CPU placement, CPU scheduling and disk priority | [Linux scheduling](../docs/plugins.md#linux-scheduling) distinguishes the three permissions |
 | Shared camera and microphone | [Virtual USB](Windows/virtual-usb/) and the [virtual media protocol](../docs/plugins.md#virtual-media-on-linux) |
@@ -44,6 +47,24 @@ my-status/
 ```
 
 You can also run `python3 plugins/pack.py my-status my-status.zip` with Python 3.11 or newer. This checks the package layout and Windows file hashes. It never compiles source files. Ship programs ready to run. ZIPs may place the files directly at the root or under one folder. The limit is 4,096 files and 512 MiB unpacked.
+
+## Choose a guest system
+
+In this fork, put one `target` at the top of `plugin.toml`, before any tables. Here is the manifest for a Windows-only copy of the first example. Its `bin/host` must identify itself as `my-status`.
+
+```toml
+api = 1
+id = "my-status"
+name = "My Session Status"
+version = "1.0.0"
+target = "windows"
+run = "bin/host"
+capabilities = ["events"]
+```
+
+Use `macos`, `linux`, `android` or `plain` for the other guest types. Use `any` for a portable companion. The host accepts one string. A list of targets is not supported. Name the guest system even if the companion runs entirely on Linux. A Windows payload already implies a Windows guest.
+
+After installing the ZIP, compare `guesthouse-vm plugins list --json` with `guesthouse-vm plugins list NAME --json`. Only the second command filters by the selected VM. The [target rules](../docs/plugins.md#guest-system-selection) cover older packages. For the [core review branch](../docs/plugins.md#choosing-a-host), omit `target` and check `machine.os` in the host hello.
 
 ## Bundle private dependencies
 
@@ -81,6 +102,30 @@ default = true
 ```
 
 For a one-time action, use `kind = "button"` and `default = false`. Save the initial value from `hello` and act only when a later `settings` message changes it. For manual USB controls, use `kind = "usb"` and the same default. The host asks the user to select a device. The plugin gains no automatic USB access. Both controls apply to one machine.
+
+## Declare a requirement
+
+If a feature needs a host setting to stay available, add a plain `requirements.toml` next to `plugin.toml`. For example, add this toggle to the Windows plugin's `plugin.toml`.
+
+```toml
+[[setting]]
+key = "export_files"
+kind = "toggle"
+label = "Export files to Linux"
+default = false
+```
+
+Put this rule in `requirements.toml`.
+
+```toml
+[[requirement]]
+key = "writable-share"
+when = "export_files"
+```
+
+The plugin still has to implement file export. The rule protects an existing writable share while the option is on. It never selects a folder or enables write access. Include both files when creating the ZIP. Check that turning off the option releases the restriction on a test VM with no other dependent plugins.
+
+See the [supported requirements](../docs/plugins.md#host-setting-requirements) and the [Plasma example](Windows/app-fit/requirements.toml).
 
 ## When you need Windows code
 

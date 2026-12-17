@@ -4,7 +4,7 @@
 
 **Guesthouse 0.20.1 · Plugins preview 2** runs on Linux x86-64 with glibc 2.39 or later. The packages below add features to Windows and macOS VMs. You can use Guesthouse without installing any of them. For a quick first test, try Windows Session Status on a Linux host with Python 3.
 
-[Windows ZIPs](#choose-a-zip) · [macOS ZIPs](#macos-guests-on-linux) · [Install a ZIP](#install-a-zip) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
+[Windows ZIPs](#choose-a-zip) · [macOS ZIPs](#macos-guests-on-linux) · [Install a ZIP](#install-a-zip) · [Compatibility](#find-a-plugin-for-your-machine) · [Locked settings](#why-a-setting-is-locked) · [Troubleshooting](#troubleshoot-a-plugin) · [Camera and microphone](#share-a-microphone-or-camera-with-windows) · [Plasma](#use-windows-apps-in-plasma) · [Memory](#share-memory-with-linux) · [Remove a plugin](#update-or-remove-a-plugin)
 
 ## Changes on the main branch
 
@@ -69,9 +69,16 @@ On Plasma, a 4K screen at 150% gives 2560 × 1440 with **Match desktop**. Other 
 
 ## Find a plugin for your machine
 
-Switch machines with **Plugins** open. The system name and count change with
-the selection. A package for all systems can appear on both machines with
-different switches and machine settings. A new machine starts with no grants.
+A ZIP can specify a guest system. You choose the individual VM by selecting it in Guesthouse. For example, if you have two Windows VMs and a Mac, installing Windows Session Status on the first Windows VM makes it available on the second one. You still choose whether to enable it there.
+
+| With a macOS VM selected | What you see in Plugins |
+|---|---|
+| A macOS plugin such as Display Resolution | The plugin appears. Finish installing macOS before enabling it. |
+| An installed Windows-only plugin | The row is hidden. Switch to a Windows VM to see it again. |
+| A Windows-only ZIP selected with **Choose ZIP** | A notice identifies the required system. Guesthouse stops before installing or replacing anything. |
+| A plugin for all systems | The row appears on each supported machine. Approval and the on/off switch belong to the selected VM. |
+
+The list and count follow the selected machine. App-wide settings can be shared across machines. A new machine starts with no grants.
 
 - **Choose ZIP** checks the system before asking for approval. Confirm to install
   the package on Linux and turn it on for the selected machine.
@@ -96,6 +103,14 @@ background CPU scheduling (`schedule-vcpus`) and disk worker priority
 (`schedule-io`). Granting one does not grant the others. On normal disconnect,
 Guesthouse attempts to restore temporary scheduling changes. The approval
 stays saved. See the [permission list](../docs/plugins.md#capabilities).
+
+## Why a setting is locked
+
+A plugin can declare a setting it needs when you review the ZIP. Guesthouse shows the name of the dependent plugin on the affected control. You can still turn on a missing prerequisite.
+
+For example, **Windows to Plasma Translation Layer** needs **App Windows**. Its **Linux folders (read-only)** option needs a shared folder. **Offer Plasma default apps in Windows** also needs write access to that folder.
+
+To change a protected setting, open **Plugins → Show Options** on the same VM and turn off the feature that needs it. If the requirement applies to the entire plugin, use the plugin switch. When several plugins depend on the setting, release each dependency. Your saved setting stays in place until you change it.
 
 ## Install a ZIP
 
@@ -222,6 +237,23 @@ The status shows the current driver budget and its ceiling. Applications see the
 If a program checks memory on launch, wait for sign-in and choose **Prepare up to 8 GiB more for launch**. The controller requests 1 GiB at a time and checks the driver after each step. It usually keeps the extra room for 90 seconds after the last step. If the driver cannot add memory, check the [Full ceiling trade-offs](Windows/shared-cpu/README.md#dynamic-ram-handler) before changing the startup mode.
 
 To go back to manual allocation, turn the switch off, shut down Windows and start it again. Network and shared folder permissions are independent.
+
+## Troubleshoot a plugin
+
+| Symptom | What to check |
+|---|---|
+| The plugin disappears after switching machines | Check the [guest system](#find-a-plugin-for-your-machine). The library is shared and each machine has its own filtered view. |
+| An update asks again for permissions | An updated helper, library or requirements file changes the package fingerprint. Review the new contents under **Review Access** on each VM that uses it. |
+| A plugin is enabled but waiting | Check its status and **Log**. Some features need a guest login, a device or a full shutdown and start. |
+| A setting says it is required | Look for the plugin name and [turn off the dependent feature](#why-a-setting-is-locked) before changing the setting. |
+
+On a build from `main`, create a local support report from the directory where you want to save it. Replace `NAME` with your machine ID and describe the problem.
+
+```sh
+guesthouse-report --machine NAME --kind other --description "Plugin waits after sign-in" --save-only
+```
+
+Open the archive and check `enabled_plugins` in `summary.json`. If the count is positive, `machine/enabled-plugins.txt` lists the IDs and approved versions. This describes the saved configuration even when a VM is off. Use the plugin status to check whether its program is running. Review the archive before sharing it.
 
 ## Update or remove a plugin
 

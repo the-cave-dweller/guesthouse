@@ -18,7 +18,15 @@ Use `main` for the full catalog and [modular packaging](README.md#bundle-private
 
 ## Get the matching source
 
-Use Bash on Linux and a fresh directory. Use the release tag to reproduce the download or use the main branch for the current catalog. The ZIP and release packers read committed files. Commit your own changes locally before packaging.
+Use Bash on Linux and a fresh directory. For the current catalog, private components and diagnostics, clone `main`.
+
+```sh
+git clone --branch main --single-branch https://github.com/the-cave-dweller/guesthouse.git
+cd guesthouse
+git rev-parse HEAD
+```
+
+To reproduce Preview 2, use the following commands in a separate directory. The catalog and release packers read committed files. Commit your own changes locally before packaging.
 
 ```sh
 git clone --branch plugins-preview-0.20.1-2 --single-branch \
