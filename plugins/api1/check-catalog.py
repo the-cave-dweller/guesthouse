@@ -20,7 +20,8 @@ def require(ok, reason):
 
 
 def verify(path, target):
-    plugin = path.stem.removesuffix("-fuse4")
+    legacy = path.stem.endswith("-legacy")
+    plugin = path.stem.removesuffix("-legacy")
     with zipfile.ZipFile(path) as archive:
         require(archive.testzip() is None, f"Corrupt ZIP {path}")
         names = archive.namelist()
@@ -30,8 +31,26 @@ def verify(path, target):
                     f"Unexpected entry in {path} at {name}")
         manifest = tomllib.loads(archive.read(plugin + "/plugin.toml").decode())
         require(manifest["api"] == 1 and manifest["id"] == plugin, f"Wrong identity in {path}")
-        require(manifest["targets"] == [target], f"Wrong guest in {path}")
         require(archive.read(plugin + "/LICENSE").strip(), f"Empty license in {path}")
+        if legacy:
+            require(target == "macos" and plugin in {"display-resolution", "mac-cores", "macos-plasma"},
+                    f"Unknown preview package in {path}")
+            require(manifest.get("macos") == 1 and "target" not in manifest
+                    and "targets" not in manifest, f"Wrong preview host in {path}")
+            if plugin != "mac-cores":
+                require("run" not in manifest and manifest["capabilities"] == [] and manifest["setting"],
+                        f"Expected a settings-only preview in {path}")
+                return
+            require("schedule-vcpus" in manifest["capabilities"], f"Missing priority control in {path}")
+        else:
+            require(manifest["targets"] == [target], f"Wrong guest in {path}")
+        if plugin == "app-fit-v1":
+            for helper in ("personal", "personal4"):
+                program = archive.getinfo(f"{plugin}/components/{helper}/bin/{helper}")
+                require((program.external_attr >> 16) & 0o100, f"Missing executable {helper}")
+            component = plugin + "/components/personal4/"
+            for item in ("lib/libfuse3.so.4", "lib/libfuse3.so.4.LICENSE", "libfuse-3.18.3-source.tar.gz"):
+                require(archive.getinfo(component + item).file_size, f"Missing fallback file {item}")
         host = archive.getinfo(plugin + "/" + manifest["run"])
         require((host.external_attr >> 16) & 0o100, f"Missing execute bit in {path}")
 

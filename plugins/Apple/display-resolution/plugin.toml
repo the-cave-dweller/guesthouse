@@ -1,9 +1,8 @@
 api = 1
-target = "macos"
 macos = 1
 id = "display-resolution"
 name = "Display Resolution for macOS"
-version = "0.1.1"
+version = "0.1.2"
 description = "Choose the macOS display size at each full start. Follow the Linux monitor, use desktop scaling or select a fixed size. Keeps the saved VM setting."
 capabilities = []
 

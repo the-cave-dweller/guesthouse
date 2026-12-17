@@ -34,16 +34,20 @@ for id in "${ids[@]}"; do
             install -Dm755 "$stage/ready/$id/bin/$name" "$src/components/$name/bin/$name"
         done <"$src/components/required.txt"
     fi
-    python3 -B "$here/pack.py" "$src" "$stage/packages/$id-v1.zip" --sistema
-    if [[ $id == app-fit && ${BUILD_FUSE4_VARIANT:-0} == 1 ]]; then
-        helper="$src/components/personal/bin/personal"
-        readelf -d "$helper" | grep -F 'Shared library: [libfuse3.so.3]'
-        bash "$here/fuse4.sh" "$helper"
-        python3 -B "$here/pack.py" "$src" "$stage/packages/app-fit-v1-fuse4.zip" --sistema
+    if [[ $id == app-fit && ${SYSTEM_FUSE_ONLY:-0} != 1 ]]; then
+        bash "$here/fuse4.sh" "$src"
+        python3 -B "$here/pack.py" "$src" "$stage/packages/$id-v1.zip"
+    else
+        python3 -B "$here/pack.py" "$src" "$stage/packages/$id-v1.zip" --sistema
     fi
 done
 if [[ "$1" == windows ]]; then
     python3 -B "$here/../pack.py" "$here/../Windows/spatial-game-depth" "$stage/packages/spatial-game-depth.zip"
+else
+    # Keep preview-only macOS controls distinct from the standard API 1 package.
+    for id in display-resolution mac-cores macos-plasma; do
+        python3 -B "$here/../pack.py" "$here/../Apple/$id" "$stage/packages/$id-legacy.zip"
+    done
 fi
 (
     cd "$stage/packages"

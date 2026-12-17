@@ -21,7 +21,7 @@ python3 plugins/api1/pack.py plugins/api1/sources/shared-cpu-v1 target/cpu-usb.z
 
 ## macOS guests
 
-The placement plugin only needs Python 3.11 or later, Git, unzip and standard Linux utilities to build.
+The standard placement ZIP and three archived preview ZIPs only need Python 3.11 or later, Git, unzip and standard Linux utilities to build.
 
 ```sh
 bash plugins/Apple/pack-all.sh target/macos-plugins
@@ -35,12 +35,12 @@ Each output directory contains individual ZIPs, SHA256SUMS and COMMIT. See the [
 
 A push to `main` that changes plugins or the packaging workflow builds both guest catalogs. Maintainers can also run **Plugin ZIPs** from the Actions tab. Only the catalog repository publishes releases from its main branch. The build job has read-only access. A separate publishing job verifies the commit and checksums before uploading the ZIPs.
 
-Local builds use the installed FUSE 3 library. On a host with `libfuse3.so.3`, use `BUILD_FUSE4_VARIANT=1` to build the additional `libfuse3.so.4` package. This needs curl, Meson and Ninja. The [helper script](api1/fuse4.sh) checks the upstream archive’s SHA-256 and builds in a temporary folder. Neither ZIP bundles the library.
+The Windows build requires curl, Meson and Ninja. The [FUSE build script](api1/fuse4.sh) verifies the source archives and compiles two folder helpers. A private libfuse 3.18.3 build, the corresponding library sources, build instructions and license are included for fallback. Use `SYSTEM_FUSE_ONLY=1` for a local build with just your installed ABI. Distribution packages use the default portable build.
 
 ```sh
-BUILD_FUSE4_VARIANT=1 bash plugins/Windows/pack-all.sh target/windows
+bash plugins/Windows/pack-all.sh target/windows
 bash plugins/Apple/pack-all.sh target/macos
 python3 plugins/api1/check-catalog.py target/windows target/macos target/catalog
 ```
 
-The final check requires every ZIP to match a download in the README. Add the package and its direct link in the same commit. List unsupported features without a download.
+The final check requires every ZIP to match a download in the README. Add the package and its direct link in the same commit. Keep archived macOS downloads in their separate section with the `-legacy.zip` suffix.

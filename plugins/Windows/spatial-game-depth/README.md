@@ -2,6 +2,12 @@
 
 Install this companion in **Guesthouse on Linux**. Follow fullscreen Windows apps with the Linux game and video settings. This optional companion is independent of PC Workspace and the Plasma integration.
 
+## External software
+
+**SpatialHub is a separate Linux application.** The plugin never downloads, builds or installs it. Use a checkout with Guesthouse support at version 3.6.22 or later. A 3.5.x checkout is too old even if built from source.
+
+To build separately, obtain a compatible [SpatialHub checkout](https://github.com/the-cave-dweller/SpatialHub), check its `VERSION` file and follow the project's [build instructions](https://github.com/the-cave-dweller/SpatialHub/blob/main/docs/MANUAL.md#building-and-installing). Run its installer from that checkout only if you want to install the application and its dependencies. Automatic Show Screen tracking also requires VirtualHub 3.5.8 inside Windows.
+
 ## Requirements and access
 
 Use a local Windows machine with **App Windows** or **Show Screen**, Python 3 on Linux, SpatialHub 3.6.22 on Linux and VirtualHub 3.5.8 in Windows. The Linux viewer and the plugin must run as the same user. The only requested capability is `events`. The plugin uses the sign-in state to lock a private marker for each selection under the user's runtime directory. Each marker can carry the configured render card PCI address so the viewer can distinguish it from a processing card. It never opens the frame, input or memory interfaces.
@@ -12,7 +18,7 @@ The December 17, 2026 preview shortens four settings labels to fit the Guesthous
 
 ## Try it
 
-1. Download `spatial-game-depth.zip` from the [Windows plugin artifact](../../GUIDE.md).
+1. Download `spatial-game-depth.zip` from the [plugin catalog](../../../README.md#compatibility).
 2. In [Guesthouse on Linux](https://github.com/ruxnlabs/guesthouse), select the machine, choose **Plugins → Choose ZIP** and review the access request. Click **Install and Turn On**, then sign in to Windows.
 3. In **Show Options**, enable **Follow fullscreen in KWin (needs share)**. Leave both executable lists empty. This switch overrides **Game effects for all of Show Screen** and is off until you opt in.
 4. Give Windows write access to the dedicated folder shown by the plugin and select it in VirtualHub as described below. Do not share its parent. The depth switch is independent and can stay off.

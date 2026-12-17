@@ -38,7 +38,9 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Build Windows and macOS guest plugins for Linux
         run: |
-          BUILD_FUSE4_VARIANT=1 bash plugins/Windows/pack-all.sh target/windows
+          python3 -B -m unittest discover -s plugins/Apple/tests
+          python3 -B -m unittest discover -s plugins/api1/tests
+          bash plugins/Windows/pack-all.sh target/windows
           bash plugins/Apple/pack-all.sh target/macos
       - name: Verify catalog downloads and assemble checksums
         run: python3 plugins/api1/check-catalog.py target/windows target/macos target/catalog
@@ -76,7 +78,9 @@ jobs:
           cat > ../notes.md <<'NOTES'
           Download one ZIP from the [compatibility table](https://github.com/the-cave-dweller/guesthouse-plugins#compatibility) and open it in Guesthouse on Linux under **Plugins → Choose ZIP**. Select the guest first.
 
-          For Windows to Plasma, choose **app-fit-v1.zip** for libfuse3.so.3 or **app-fit-v1-fuse4.zip** for libfuse3.so.4. Both have the same plugin ID. Install only one.
+          **Windows to Plasma** uses one ZIP with automatic FUSE 3 selection. **SpatialHub** requires the separate Linux application.
+
+          **macOS guests** use mac-cores-v1.zip on standard Guesthouse. The three files ending in -legacy.zip require an archived preview host. [Check compatibility](https://github.com/the-cave-dweller/guesthouse-plugins#macos-guest-downloads) before downloading.
 
           **SHA256SUMS** lists the ZIP checksums. **COMMIT** identifies the source revision. The source archives are for developers.
           NOTES

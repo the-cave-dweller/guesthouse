@@ -1,9 +1,8 @@
 api = 1
-target = "macos"
 macos = 1
 id = "mac-cores"
 name = "CPU Sharing for macOS"
-version = "0.1.1"
+version = "0.1.2"
 description = "Follow the Linux scheduler and yield under sustained CPU pressure. Optionally choose a group of cores for this Mac."
 run = "bin/host"
 capabilities = ["events", "move-vcpus", "schedule-vcpus"]

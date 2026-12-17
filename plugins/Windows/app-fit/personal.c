@@ -230,6 +230,8 @@ static void *watch_owner(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    // Check the dynamic linker and library without opening a directory or mounting.
+    if (argc == 2 && strcmp(argv[1], "--probe-fuse") == 0) return fuse_version() > 0 ? 0 : 1;
     if ((argc != 6 && argc != 9) || argv[1][0] != '/' || argv[2][0] != '/' || geteuid() == 0) return 2;
     if (argc == 9) {
         for (int i = 0; i < 3; ++i)

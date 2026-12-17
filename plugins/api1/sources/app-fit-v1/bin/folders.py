@@ -141,11 +141,35 @@ def redirect(machine, plan, token, invoke, remove=False):
         raise ValueError("Windows could not verify every requested Known Folder")
 
 
+class FolderSupportError(OSError):
+    pass
+
+
+def personal_command(components):
+    """Prefer a working host library. Use the private copy only for this process."""
+    new = components / "personal4/bin/personal4"
+    old = components / "personal/bin/personal"
+    private = components / "personal4/lib"
+    commands = [[new], [old]]
+    if (private / "libfuse3.so.4").is_file():
+        commands.append(["/lib64/ld-linux-x86-64.so.2", "--library-path", private, new])
+    for command in commands:
+        try:
+            probe = subprocess.run([*command, "--probe-fuse"], timeout=3,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if probe.returncode == 0:
+                return command
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    raise FolderSupportError("Personal folders need a working FUSE 3 library on Linux. "
+                             "Check the plugin files or install your distribution’s FUSE 3 package.")
+
+
 class Mounts:
     """Keep each mount tied to this plugin process, including abnormal exit."""
     def __init__(self, executable=None, env=None):
         self.env = env
-        self.helper = executable or Path(__file__).resolve().parents[1] / "components/personal/bin/personal"
+        self.command = [executable] if executable else None
         self.running = {}
         self.identities = {}
 
@@ -176,7 +200,12 @@ class Mounts:
         dest.mkdir(mode=0o700, exist_ok=True)
         if dest.is_symlink() or dest.is_mount() or any(dest.iterdir()):
             raise ValueError("The mount point must be empty")
-        args = [self.helper, path, dest, str(st.st_dev), str(st.st_ino), str(os.getpid()), *targets]
+        if self.command is None:
+            if not shutil.which("fusermount3") or not os.access("/dev/fuse", os.R_OK | os.W_OK):
+                raise FolderSupportError("Personal folders need fusermount3 and access to /dev/fuse on Linux. "
+                                         "Check the FUSE 3 package and device permissions.")
+            self.command = personal_command(Path(__file__).resolve().parents[1] / "components")
+        args = [*self.command, path, dest, str(st.st_dev), str(st.st_ino), str(os.getpid()), *targets]
         if shutil.which("systemd-run") and Path("/run/systemd/system").is_dir():
             unit = "guesthouse-personal-" + secrets.token_hex(12)
             subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit,

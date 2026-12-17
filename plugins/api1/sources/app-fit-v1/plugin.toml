@@ -3,7 +3,7 @@ targets = ["windows"]
 id = "app-fit-v1"
 name = "Windows to Plasma (v1)"
 description = "Requires App Windows on Wayland. Uses its own viewer and the signed-in Windows account. Default apps need a writable share. Linux folders need sharing."
-version = "0.1.106"
+version = "0.1.107"
 run = "bin/host"
 capabilities = ["events"]
 

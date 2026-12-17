@@ -41,13 +41,17 @@ def prepare(root):
         libs=[p for p in sorted((mod/'lib').glob('*')) if not p.name.endswith('.LICENSE')]
         needed=set(re.findall(r'Shared library: \[(.*?)\]',inspect_elf(program,'-d')))
         if not libs: continue
-        check(shutil.which('patchelf'),'Instala patchelf para asignar bibliotecas locales')
         for lib in libs:
             check(lib.is_file() and 'X86-64' in inspect_elf(lib,'-h'),f'Biblioteca no válida {lib.name}')
             check(lib.name in needed and f'Library soname: [{lib.name}]' in inspect_elf(lib,'-d'),f'Nombre o dependencia incompatible {lib.name}')
             lic=lib.with_name(lib.name+'.LICENSE')
             check(lic.is_file() and lic.stat().st_size,'Falta la licencia de '+lib.name)
             note+=f'  {lib.name} for {name}. See {lic.relative_to(root)}\n'
+        # folders.py tries system libraries first. A RUNPATH would always prefer the private copy.
+        if name=='personal4':
+            check(not re.search(r'\((?:RUNPATH|RPATH)\)',inspect_elf(program,'-d')),'Unexpected FUSE search path')
+            continue
+        check(shutil.which('patchelf'),'Instala patchelf para asignar bibliotecas locales')
         current=subprocess.check_output(['patchelf','--print-rpath',program],text=True).strip()
         check(current in ('','$ORIGIN/../lib'),'El programa ya tiene rutas propias. Revísalas antes de cambiarlo.')
         subprocess.run(['patchelf','--set-rpath','$ORIGIN/../lib',program],check=True)

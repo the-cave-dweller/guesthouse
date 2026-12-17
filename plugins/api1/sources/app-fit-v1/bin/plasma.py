@@ -876,6 +876,9 @@ class Desktop:
                 self.dialog = None
                 if failed:
                     status("warn", "Could not update folder links. Check KDialog and the shared drive.")
+        except folders.FolderSupportError as error:
+            self.after = now + 8
+            status("warn", str(error))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             self.after = now + 8
             status("warn", "Desktop integration could not reach a requested feature. Retrying.")

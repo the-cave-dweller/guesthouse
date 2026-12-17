@@ -1,0 +1,59 @@
+api = 1
+macos = 1
+id = "macos-plasma"
+name = "Plasma Desktop Integration for macOS"
+version = "0.1.2"
+description = "Use KWin tasks, shortcuts, controls, accent and pointer. Optionally resize the Mac display with its window. Reopen the viewer to apply."
+capabilities = []
+
+[[setting]]
+key = "macos_plasma_task"
+kind = "toggle"
+scope = "machine"
+label = "Separate task for this Mac"
+default = true
+
+[[setting]]
+key = "macos_plasma_shortcuts"
+kind = "toggle"
+scope = "machine"
+label = "Keep shortcuts in Plasma until capture"
+default = true
+
+[[setting]]
+key = "macos_plasma_resize"
+kind = "choice"
+scope = "machine"
+label = "Mac display while viewing"
+choices = ["Keep guest resolution", "Follow window pixels", "Follow window points"]
+default = "Follow window points"
+
+[[setting]]
+key = "macos_plasma_buttons"
+kind = "choice"
+scope = "machine"
+label = "Viewer window buttons"
+choices = ["Follow Plasma", "Left", "Right", "Mac left", "Mac right", "Native macOS only"]
+default = "Follow Plasma"
+
+[[setting]]
+key = "macos_plasma_accent"
+kind = "toggle"
+scope = "machine"
+label = "Follow Plasma accent in viewer controls"
+default = true
+
+[[setting]]
+key = "macos_plasma_cursor"
+kind = "toggle"
+scope = "machine"
+label = "Use the Plasma pointer"
+default = true
+
+[[setting]]
+key = "macos_plasma_corners"
+kind = "choice"
+scope = "machine"
+label = "Window corners on Wayland"
+choices = ["Square", "6 px", "10 px", "14 px", "18 px"]
+default = "10 px"
