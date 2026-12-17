@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $src = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../icons.ps1'))
 $file = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../bridge.ps1'))
 $script = [scriptblock]::Create(($file -replace '(?m)^\. \(Join-Path .*$', ''))
-$worker = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($src))
+$script:worker = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($src))
 $icons = 'AAAA'
 $events = [Collections.ArrayList]::new()
 function Send-SessionWork($verb, $target, $middle, $arguments, $text, $within) {

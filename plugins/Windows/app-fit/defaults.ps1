@@ -1,4 +1,4 @@
-# Register choices for this signed-in user. Only Windows can change UserChoice.
+﻿# Register choices for this signed-in user. Only Windows can change UserChoice.
 $token = [string]$data.token
 if ($token -cnotmatch '^[a-f0-9]{20}$') { throw 'Bad profile ID' }
 $id = "GH.Plasma.$token"

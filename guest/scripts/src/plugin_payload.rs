@@ -101,11 +101,11 @@ impl Guest {
     }
 
     fn program(&self, inside: &str) -> PathBuf {
-        self.scratch.path("pf/Guesthouse Plugins").join(inside)
+        self.scratch.path("pf").join("Guesthouse Plugins").join(inside.split('/').collect::<PathBuf>())
     }
 
     fn data(&self, inside: &str) -> PathBuf {
-        self.scratch.path("pd/Guesthouse Plugins").join(inside)
+        self.scratch.path("pd").join("Guesthouse Plugins").join(inside.split('/').collect::<PathBuf>())
     }
 
     fn put(&self, path: PathBuf, text: &str) {
@@ -289,8 +289,8 @@ fn a_plugin_no_longer_wanted_goes_with_all_it_has() {
         ],
         "{applied}"
     );
-    assert!(!guest.scratch.path("pf/Guesthouse Plugins").exists(), "{applied}");
-    assert!(!guest.scratch.path("pd/Guesthouse Plugins").exists(), "{applied}");
+    assert!(!guest.scratch.path("pf").join("Guesthouse Plugins").exists(), "{applied}");
+    assert!(!guest.scratch.path("pd").join("Guesthouse Plugins").exists(), "{applied}");
     assert!(guest.scratch.path("pf/Guesthouse/session.ps1").exists(), "Guesthouse's own folder stays");
 }
 
@@ -331,7 +331,7 @@ fn a_folder_taken_in_the_moment_it_is_made_stops_every_payload() {
         &format!("$global:owners['pd'] = @('{user}', '{user}')"),
         &asked("ready", &[echo("one", "system", "")], &[]),
     );
-    let root = guest.scratch.path("pd/Guesthouse Plugins");
+    let root = guest.scratch.path("pd").join("Guesthouse Plugins");
     assert_eq!(
         said(&taken),
         [format!(

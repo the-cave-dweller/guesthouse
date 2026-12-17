@@ -4,8 +4,8 @@
 # controller and the Mac build unchanged. The source archive and a reused
 # build directory may already contain the complete patch.
 set -eu
-patches=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-tree=$(CDPATH= cd -- "${1:?expected a QEMU source tree}" && pwd)
+patches=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tree=$(CDPATH='' cd -- "${1:?expected a QEMU source tree}" && pwd)
 adapter=$patches/qemu-usb-capture.patch
 
 # Extracted source bundles have no .git directory. If built inside another

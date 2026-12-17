@@ -44,7 +44,7 @@ public class Button {
     public void SetFocus() {FocusedElement=this;}
 }
 "@
-$target=@{owner=78}
+$script:target=@{owner=78}
 $popup=@{m=[IntPtr]100;w=[IntPtr]200;token='78:200:100'}
 $rows=@(Commands $popup)
 if ($rows.Count -ne 4 -or $rows[0].description.name -cne 'One & two' -or !$rows[0].description.checked) {
@@ -64,15 +64,15 @@ function Menus {
     if ($probe.poll -ge $appear -and $probe.poll -lt $gone) { $popup }
 }
 function Close-Overflow($opened) { throw 'Unexpected overflow' }
-$el=[Button]
-$handle='78:-1.693'
+$script:el=[Button]
+$script:handle='78:-1.693'
 $section=$src.Substring($src.IndexOf('    $opened=0'),$src.IndexOf('# Fit the session reply')-$src.IndexOf('    $opened=0'))
 $run=[scriptblock]::Create("if (1) {"+$section)
 function Test-Context([int]$appear,[int]$gone,[bool]$expectedMenu) {
     $probe=@{poll=0}
-    $data=[PSCustomObject]@{button='right'}
+    $script:data=[PSCustomObject]@{button='right'}
     $item=[Button]::new()
-    $target=@{source=@{item=$item;root=$item};owner=78}
+    $script:target=@{source=@{item=$item;root=$item};owner=78}
     [TrayActions]::clicks=0
     $result=& $run
     if ([TrayActions]::clicks -ne 1) {throw "Lost or repeated click"}

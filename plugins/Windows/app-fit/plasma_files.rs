@@ -358,7 +358,7 @@ if ($r.Ran -and $r.Code -eq 0) { $r.Output }
             "drag" => concat!(include_str!("volume.ps1"), "\n", include_str!("drag.ps1")).to_owned(),
             "defaults" => {
                 data["source"] = json!(include_str!("OpenInPlasma.cs"));
-                include_str!("defaults.ps1").to_owned()
+                include_str!("defaults.ps1").trim_start_matches('\u{feff}').to_owned()
             }
             "prefer" => include_str!("prefer.ps1").to_owned(),
             "open" => {

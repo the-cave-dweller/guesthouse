@@ -32,10 +32,9 @@ cp "$here/plugin.toml" "$plugin/plugin.toml"
 cp "$here/LICENSE" "$plugin/LICENSE"
 
 # Each file of the payload has a line of its own in [guest.windows.sha256], which gets its hash.
-for file in bin/example-echo.exe; do
-    hash=$(sha256sum "$payload/$file" | cut -d ' ' -f 1)
-    sed "s|^\"$file\" = \"[0-9a-f]*\"\$|\"$file\" = \"$hash\"|" "$plugin/plugin.toml" >"$plugin/plugin.toml.new"
-    mv "$plugin/plugin.toml.new" "$plugin/plugin.toml"
-    grep -q "^\"$file\" = \"$hash\"\$" "$plugin/plugin.toml" || die "plugin.toml has no line for $file."
-done
+file=bin/example-echo.exe
+hash=$(sha256sum "$payload/$file" | cut -d ' ' -f 1)
+sed "s|^\"$file\" = \"[0-9a-f]*\"\$|\"$file\" = \"$hash\"|" "$plugin/plugin.toml" >"$plugin/plugin.toml.new"
+mv "$plugin/plugin.toml.new" "$plugin/plugin.toml"
+grep -q "^\"$file\" = \"$hash\"\$" "$plugin/plugin.toml" || die "plugin.toml has no line for $file."
 echo "$plugin"

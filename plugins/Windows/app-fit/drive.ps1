@@ -19,6 +19,9 @@ if (Test-Path -LiteralPath $state -PathType Leaf) {
     }
 }
 
+# A mount may have exited while we queried its command line.
+if ($owned -and $owned.HasExited) { $owned = $null }
+
 function Share-Tag($volume) {
     $hash = [Security.Cryptography.SHA256]::Create()
     try {

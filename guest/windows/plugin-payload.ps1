@@ -75,7 +75,8 @@
         if (-not $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
         $sddl = "$((Get-Acl -LiteralPath $Root).Sddl)"
         if ($sddl -cnotmatch '^O:(SY|BA)G:(S-1-[0-9-]+|[A-Z]{2})D:(?<flags>[A-Z]*)(?<rules>(\([^)]*\))*)(S:.*)?$') { return $false }
-        if ($Matches.flags -cnotmatch 'P') { return $false }
+        # A second -match would replace $Matches before we inspect the captured rules.
+        if (-not $Matches.flags.Contains('P')) { return $false }
         $allowed = @([regex]::Matches($Rules, '\([^)]*\)') | ForEach-Object { $_.Value })
         foreach ($rule in @([regex]::Matches($Matches.rules, '\([^)]*\)') | ForEach-Object { $_.Value })) {
             if ($allowed -cnotcontains $rule) { return $false }

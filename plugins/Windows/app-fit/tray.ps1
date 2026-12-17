@@ -100,7 +100,7 @@ function Read-Buttons {
                 $info = $item.Current
                 if ($info.IsOffscreen -or !$info.IsEnabled -or $info.ProcessId -ne $tray.Current.ProcessId) { continue }
                 # Do not export the rest of a multi-line notification tooltip.
-                $name = ($info.Name -split '[\r\n,|:–]')[0].Trim()
+                $name = ($info.Name -split '[\r\n,|:\u2013]')[0].Trim()
                 if (!$name -or $name.Length -gt 96 -or $name -match '[@/\\\x00-\x1f]') { continue }
                 $id = [string]$info.ProcessId + ':' + ($item.GetRuntimeId() -join '.')
                 $action = $null
@@ -173,7 +173,7 @@ function Add-Overflow {
             $identity = if ($guid -eq [guid]::Empty) { "$owner.$uid" } else { "$guid" }
             if ($seen.ContainsKey($identity)) { continue }
             $seen[$identity] = $true
-            $name = ($reg.InitialTooltip -split '[\r\n,|:–]| - ')[0].Trim()
+            $name = ($reg.InitialTooltip -split '[\r\n,|:\u2013]| - ')[0].Trim()
             if (!$name -or $name.Length -gt 96 -or $name -match '[@/\\\x00-\x1f]') { $name = $app }
             $row = $null
             # Match an exposed button to its own icon, preserving Invoke.
@@ -549,8 +549,8 @@ public static class TrayActions {
                 if ($target.source) { return $target.source }
                 $r = [TrayProbe]::Locate($target.owner,$target.uid,$target.guid)
                 if (!$r) { throw 'Icon disappeared' }
-                $matches = @(Read-Buttons | Where-Object { $_.bounds.Contains(($r.Left+$r.Right)/2,($r.Top+$r.Bottom)/2) })
-                if ($matches.Count -eq 1) { return $matches[0] }
+                $candidatesAtPoint = @(Read-Buttons | Where-Object { $_.bounds.Contains(($r.Left+$r.Right)/2,($r.Top+$r.Bottom)/2) })
+                if ($candidatesAtPoint.Count -eq 1) { return $candidatesAtPoint[0] }
             }
             $entry = Find-Button
             if (!$entry) {

@@ -12,6 +12,7 @@ if (!$launch) {
         $root = $drives[0].Root
         if ($data.large) {
             $token = $data.large
+            if ($token -isnot [string]) { throw 'Invalid drive identifier' }
             # include-drive
             if (!$owned -or $saved.share -cne (Share-Tag $drives[0]) -or $data.relative -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd} _-]{0,63}(?<! )\\') {
                 throw 'The read-only Linux folders drive is unavailable.'
