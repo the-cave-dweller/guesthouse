@@ -2,6 +2,14 @@
 
 [Installation, settings and removal](../GUIDE.md) · [Build a plugin](../README.md#make-your-first-plugin)
 
+## Download or build all ZIPs
+
+On the `plugins` branch, open **Actions → Windows plugin ZIPs** and download the **windows-plugins-linux-x86_64** artifact from a successful run. Extract the outer archive once. Run `sha256sum -c SHA256SUMS` in the extracted folder and install individual ZIPs in Guesthouse. `COMMIT` identifies the source revision. Choose either `shared-cpu.zip` or `shared-cpu-memory.zip` for PC Workspace. Both variants use the same plugin ID. [Virtual USB](virtual-usb/) requires a compatible host and QEMU even when installed from a ZIP.
+
+To build locally on Linux, install the Guesthouse build dependencies, the FUSE 3 development headers, Python 3.11 or later and unzip. From the repository root run `bash plugins/Windows/pack-all.sh target/my-zips` with a new output directory. The script uses a clean snapshot of HEAD and leaves local edits out of the packages.
+
+## Individual plugins
+
 | Plugin | What it does | How to package |
 |---|---|---|
 | [Windows to Plasma Translation Layer](app-fit/) | Wayland windows, optional SDR transparency, color and pointer sharing, Dolphin, Plasma default apps in Windows, folder links, System Monitor and selected app termination | Build the viewer first with its script |
