@@ -14,7 +14,7 @@ if (!$launch) {
             $token = $data.large
             # include-drive
             if (!$owned -or $saved.share -cne (Share-Tag $drives[0]) -or $data.relative -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd} _-]{0,63}(?<! )\\') {
-                throw 'The large files drive is unavailable.'
+                throw 'The read-only Linux folders drive is unavailable.'
             }
             $root = $saved.drive + '\'
         }

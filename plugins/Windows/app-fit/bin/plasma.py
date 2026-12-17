@@ -1070,9 +1070,9 @@ class Desktop:
                 letter = task.result()
                 self.drive_wanted = bool(letter)
                 if letter:
-                    status("ok", f"Read-only large files drive is available on {letter}")
+                    status("ok", f"Read-only Linux folders are available on {letter}")
             except (OSError, ValueError, subprocess.SubprocessError):
-                status("warn", "Check shared folders, WinFsp and rclone for the large files drive.")
+                status("warn", "Check shared folders, WinFsp and rclone for the read-only Linux folders drive.")
         active = self.options.get("large_files") is True
         if now < self.drive_check or not (active or self.drive_wanted):
             return
@@ -1083,7 +1083,7 @@ class Desktop:
             plan = None
         if not plan and not self.drive_wanted:
             if active:
-                status("warn", "Share personal folders before enabling the large files drive.")
+                status("warn", "Share personal folders before enabling the read-only Linux folders drive.")
             return
         self.drive_wanted = True
         self.drive_job = self.drive_pool.submit(folders.large_drive, self.machine, plan,

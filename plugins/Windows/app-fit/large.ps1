@@ -50,7 +50,10 @@ $start.EnvironmentVariables['NO_PROXY'] = '10.0.2.4'
 # Keep WinFsp in disk mode. Legacy Media Player (x86) rejects
 # the network volume path, even for small files. Include the mode
 # in the fingerprint so an existing network mount is replaced.
-$start.Arguments = "mount ${remote}: $drive --config NUL --read-only --vfs-cache-mode off --buffer-size 1M --vfs-read-chunk-size 2M --vfs-read-chunk-size-limit 8M --dir-cache-time 5s --poll-interval 0 --volname " + '"Linux large files"'
+# Apply the display name at the next natural mount. Renaming should
+# never invalidate a live stream or change the identity of the share.
+$label = if ((Get-UICulture).TwoLetterISOLanguageName -eq 'es') { 'Carpetas de Linux' } else { 'Linux folders' }
+$start.Arguments = "mount ${remote}: $drive --config NUL --read-only --vfs-cache-mode off --buffer-size 1M --vfs-read-chunk-size 2M --vfs-read-chunk-size-limit 8M --dir-cache-time 5s --poll-interval 0 --volname " + ('"{0}"' -f $label)
 foreach ($role in $roles) { $start.Arguments += ' --include "/' + $role + '/**"' }
 $null = [IO.Directory]::CreateDirectory($base)
 $child = [Diagnostics.Process]::Start($start)

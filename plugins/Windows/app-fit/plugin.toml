@@ -77,7 +77,7 @@ default = false
 [[setting]]
 key = "large_files"
 kind = "toggle"
-label = "Large files drive (read-only)"
+label = "Linux folders (read-only)"
 default = false
 
 [[setting]]
