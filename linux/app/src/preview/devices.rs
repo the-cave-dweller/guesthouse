@@ -150,6 +150,18 @@ pub const STAGES: &[Stage] = &[
         app.areas.devices.apps.shown =
             Some(AppsShown { machine: "w11".into(), on: false, state: State::Off, ..AppsShown::default() });
     }),
+    ("devices-plugin-zip", |app| {
+        app.tab = on(CardId::Plugins);
+        made_up(app, "w11");
+        made_up_plugins(app);
+        let question = Asked::InstallZip {
+            license: Some(include_str!("../../../../LICENSE").into()),
+            name: "Pad bridge 1.2.0".into(),
+            sentences: guesthouse_plugins_core::sentences(&pad_bridge()),
+            sha256: "0".repeat(64),
+        };
+        app.areas.devices.question = Some(("w11".into(), question));
+    }),
     ("devices-plugins", |app| {
         app.tab = on(CardId::Plugins);
         made_up(app, "w11");
@@ -198,7 +210,7 @@ fn made_up_plugins(app: &mut App) {
     running.said = Some(Said { level: Level::Ok, text: "Watching the screen".into() });
     let plugins = vec![
         PluginFact {
-            license: None,
+            license: Some(include_str!("../../../../LICENSE").into()),
             on: OnMachine {
                 entry: entry(pad_bridge()),
                 enabled: false,

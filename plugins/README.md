@@ -150,6 +150,6 @@ before distributing a new build.
 
 ## License and removal
 
-Keep the plugin's terms in a plain text `LICENSE` at the package root. Add `NOTICE` for third-party notices if needed. The info button shows these files at ZIP review and on the installed row. The catalog examples are GPL-2.0-or-later. Include applicable notices and source with distributed packages.
+Keep the plugin's terms in a plain text `LICENSE` at the package root. Add `NOTICE` for third-party notices if needed. The **License** button opens these files in a separate dialog during ZIP review and on the installed row. Closing it leaves the current settings and permissions unchanged. The catalog examples are GPL-2.0-or-later. Include applicable notices and source with distributed packages.
 
 Switching a plugin off affects only the selected machine. **Remove** asks before deleting the user copy and removing it from all machines. Guesthouse removes the Windows components it manages while the machine is reachable or on its next start. Firewall changes take effect on startup. A third-party installer may require a separate uninstaller. Bundled plugins can be turned off.

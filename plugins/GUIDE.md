@@ -115,7 +115,7 @@ To change a protected setting, open **Plugins → Show Options** on the same VM 
 ## Install a ZIP
 
 1. Select the machine and open **Plugins → Choose ZIP**.
-2. Check the package name, permissions, license and any files it will install in Windows. A host program runs with your Linux account's access. Only install packages you trust.
+2. Check the package name, permissions and any files it will install in Windows. **License** opens the included terms in a separate dialog. Close it with **×** or **Esc** to return to the same review. A host program runs with your Linux account's access. Only install packages you trust.
 3. Choose **Install and Turn On**. Use the switch next to **Show Options** to turn the plugin off or back on. Open **Show Options** to configure it or select **Review Access** if an update needs approval. Opening another panel collapses the previous one. Permission and device prompts stay visible.
 4. Check the status under the plugin name. Open **Log** if a feature is waiting for a session, a device or a restart.
 

@@ -26,28 +26,22 @@ fn row(fact: &PluginFact, open: bool, free: bool) -> PluginVm {
         Some(run) if runs_here => run.sentence(),
         _ => fact.on.sentence(),
     };
+    let mut buttons = vec![button(
+        if open { "Hide Options" } else { "Show Options" },
+        DevicesAction::PluginMenu(id.clone()),
+        true,
+        false,
+    )];
+    if fact.license.is_some() {
+        buttons.push(button("License", DevicesAction::PluginLicense(id.clone()), true, false));
+    }
     let header = NoteVm {
         id: format!("plugin-{id}"),
         title: format!("{} {}", manifest.name, manifest.version),
         subtitle,
-        info: format!(
-            "{} {}",
-            manifest.description.as_deref().unwrap_or_default(),
-            if fact.license.is_some() {
-                "License and notices below."
-            } else {
-                "No plugin license file included."
-            }
-        )
-        .trim()
-        .to_owned(),
-        block: fact.license.clone(),
-        buttons: vec![button(
-            if open { "Hide Options" } else { "Show Options" },
-            DevicesAction::PluginMenu(id.clone()),
-            true,
-            false,
-        )],
+        info: manifest.description.clone().unwrap_or_default(),
+        block: None,
+        buttons,
     };
     // The user's choice survives a stopped companion and a changed package.
     // Always allow switching off, even if this version cannot run here.
@@ -292,7 +286,7 @@ pub fn card(
     };
     let free = !state.changing && asked.is_none();
     let mut rows: Vec<DevicesRow> = Vec::new();
-    rows.push(DevicesRow::Note(NoteVm {
+    let add = DevicesRow::Note(NoteVm {
         id: "plugin-add".to_owned(),
         title: format!("Add a Plugin · {system}"),
         subtitle: ADD_NOTE.to_owned(),
@@ -302,27 +296,16 @@ pub fn card(
             button("Choose ZIP", DevicesAction::AddPluginZip, free, false),
             button("Choose Folder", DevicesAction::AddPlugin, free, false),
         ],
-    }));
-    if let Some(Asked::InstallZip { license, .. }) = asked {
-        rows.push(DevicesRow::Note(NoteVm {
-            id: "plugin-zip-license".to_owned(),
-            title: "Plugin license".to_owned(),
-            subtitle: if license.is_some() {
-                "Open the info button to read the package terms."
-            } else {
-                "No plugin license file included."
-            }
-            .to_owned(),
-            info: if license.is_some() {
-                "License and notices from this ZIP.".to_owned()
-            } else {
-                String::new()
-            },
-            block: license.clone(),
-            buttons: Vec::new(),
-        }));
+    });
+    match (asked, asked.and_then(|asked| question(machine, asked))) {
+        (Some(Asked::InstallZip { license, .. }), Some(question)) => {
+            rows.push(DevicesRow::PluginReview { question, has_license: license.is_some() });
+        }
+        (_, question) => {
+            rows.push(add);
+            rows.extend(question.map(DevicesRow::Question));
+        }
     }
-    rows.extend(asked.and_then(|asked| question(machine, asked)).map(DevicesRow::Question));
     // One live host picker even when several plugins offer it. No USB names or
     // actions are sent over the plugin link.
     let mut picker = usb;
