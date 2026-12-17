@@ -15,8 +15,6 @@ A host program runs as your user. Only install packages from a source you trust.
 
 For automatic Windows memory sharing, see the optional [Dynamic RAM Handler](Windows/shared-cpu/README.md#dynamic-ram-handler) variant of PC Workspace.
 
-For live disk accounting and snapshot-safe space monitoring, see [Dynamic Storage for Windows](Windows/dynamic-storage/).
-
 ## Choose a plugin API feature
 
 Use `api = 1` in the manifest. A program also uses `v = 1` in its socket

@@ -10,7 +10,6 @@
 | [Virtual USB](virtual-usb/) | Share a selected Linux microphone or camera on demand with Windows | Package the plugin directory. Requires a host with virtual media support and the matching QEMU build |
 | [PC Workspace for Windows](shared-cpu/) | CPU placement, resource checks, manual USB and local display aliases | ZIP the folder directly |
 | [Dynamic RAM Handler](shared-cpu/README.md#dynamic-ram-handler) | Optional PC Workspace variant with an additional per-machine memory grant | Run `python3 -B plugins/Windows/pack-memory.py shared-cpu-memory.zip` from the repository root |
-| [Dynamic Storage for Windows](dynamic-storage/) | Track sparse disk usage, Linux free space and snapshots. Open Windows Optimize Drives on request | Build the disk helper first with its script |
 | [Native NVIDIA API for Windows](nvidia-api/) | Select the shared GPU, show its model, report its physical board IDs or use native 64-bit NVAPI. Requires NVIDIA GPU-PV controls v2. Native NVAPI may disable DLSS | ZIP the folder directly |
 | [RTX 50 Multi Frame Generation](rtx-frame-generation/) | Request or restore the Cyberpunk 2077 DLSS 6× multiplier per Windows user. Leaves native Odyssey 3D unchanged | Build the settings helper with its script |
 | [Startup Apps for Windows](work-apps/) | Choose Start menu apps to open at sign-in | Build the reader first with its script |
