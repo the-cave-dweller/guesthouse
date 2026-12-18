@@ -17,7 +17,9 @@ This guide covers the proposed Linux controls for a Windows VM. Availability dep
 
 ## When only Windows has the driver
 
-No profile is required for **Attach**. A plugin can add a [suggestion inside Read only](https://github.com/the-cave-dweller/guesthouse-plugins/blob/4314eaae1b57e4ad2a72f9fe5b15ab96711d5bc7/docs/usb-windows-driver.md). For an existing secure queue, see the [printer guide](https://github.com/the-cave-dweller/guesthouse-plugins/blob/f6c5d85e0f4dac600f82ff942ed36c814c90ab7c/docs/windows-printers.md).
+No profile is required for **Attach**. A plugin can add a [suggestion inside Read only](https://github.com/the-cave-dweller/guesthouse-plugins/blob/72d70394babed7151c6e6b036f6c2e7276071c70/docs/usb-windows-driver.md). For an existing secure queue, see the [printer guide](https://github.com/the-cave-dweller/guesthouse-plugins/blob/f6c5d85e0f4dac600f82ff942ed36c814c90ab7c/docs/windows-printers.md).
+
+If **Setup instructions** appears, open **i** next to the device name for guidance from the plugin. **Driver installer included** means the plugin references a packaged installer. Review its files and arguments in **Windows installation** before approving the plugin. Windows setup can run at VM startup without the device. **Attach** never triggers the installer. Removing a plugin can leave drivers installed. Use the manufacturer's removal procedure if needed.
 
 1. Check that Linux lists the USB device. Linux needs to enumerate it and allow Guesthouse to open the USB node. It does not need a working printer, scanner or application driver to perform physical forwarding.
 2. Stop any active stream and close applications using the device. For storage, unmount the relevant volumes first. For a printer, wait for pending jobs to finish.
