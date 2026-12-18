@@ -1,0 +1,33 @@
+api = 1
+id = "advanced-controllers"
+name = "Advanced Controllers"
+description = "Share a selected gamepad with Windows and optionally send feedback to the controller."
+version = "0.1.0"
+targets = ["windows"]
+run = "bin/advanced-controllers"
+capabilities = ["events", "guest-port", "guest-install"]
+
+[[guest_port]]
+name = "controller"
+kind = "serial"
+
+[[setting]]
+key = "routing"
+label = "Send input"
+kind = "choice"
+choices = ["When focused", "Always"]
+default = "When focused"
+
+[[setting]]
+key = "feedback"
+label = "Controller feedback"
+kind = "toggle"
+default = false
+
+[guest.windows]
+version = "0.1.0"
+service = "controller-service.exe"
+account = "system"
+
+[guest.windows.sha256]
+"controller-service.exe" = "SERVICE_SHA256"
